@@ -1,0 +1,12 @@
+# Binaries
+/zeusai
+/zeusai.exe
+/dist/
+
+# Local data created while developing
+*.db
+*.db-wal
+*.db-shm
+
+# Test output
+coverage.out
