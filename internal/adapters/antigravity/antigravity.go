@@ -19,18 +19,12 @@ var (
 // Provider is the Antigravity CLI adapter.
 type Provider struct{}
 
-// ID returns the provider key.
 func (Provider) ID() string { return "antigravity" }
 
-// Name returns the name shown to the user.
 func (Provider) Name() string { return "Antigravity CLI" }
 
-// Hint tells the user how to install and sign in.
-func (Provider) Hint() string {
-	return "Install: see https://antigravity.google/docs/install   Sign in: agy login"
-}
+func (Provider) Website() string { return "antigravity.google" }
 
-// DefaultAccess is how this provider is usually paid for.
 func (Provider) DefaultAccess() core.Access { return core.AccessFree }
 
 // Detect checks that agy is installed and signed in.
@@ -42,6 +36,10 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 
 // Run runs the prompt with "agy -p", allowed to edit files in the workspace
 // but not to run terminal commands.
-func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "agy", "-p", prompt, "--mode=accept-edits")
+func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+	args := []string{"-p", prompt, "--mode=accept-edits"}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	return core.Usage{}, cli.Stream(ctx, out, "agy", args...)
 }

@@ -55,3 +55,17 @@ func TestStream(t *testing.T) {
 		t.Errorf("failing program: err = %v, want an exit error", err)
 	}
 }
+
+func TestJSONLines(t *testing.T) {
+	var out strings.Builder
+	var events []string
+	err := JSONLines(context.Background(), &out, func(e []byte) { events = append(events, string(e)) },
+		"go", "env", "-json", "GOOS")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 0 || !strings.Contains(out.String(), "GOOS") {
+		t.Errorf("events %q, out %q: a multi-line object is not one event per line, so it goes to out", events, out.String())
+	}
+}

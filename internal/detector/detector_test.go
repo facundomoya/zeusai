@@ -19,7 +19,7 @@ type fakeProvider struct {
 
 func (f fakeProvider) ID() string                 { return f.id }
 func (f fakeProvider) Name() string               { return "Fake " + f.id }
-func (f fakeProvider) Hint() string               { return "" }
+func (f fakeProvider) Website() string            { return "" }
 func (f fakeProvider) DefaultAccess() core.Access { return core.AccessUnknown }
 func (f fakeProvider) Detect(context.Context) (string, error) {
 	return f.version, f.err
@@ -95,5 +95,31 @@ func TestScan(t *testing.T) {
 	}
 	if results[0].Name != "Fake ready" || results[0].State.Plan != "pro" {
 		t.Errorf("first result = %+v, want name and plan kept", results[0])
+	}
+}
+
+// fakeLister is a provider that lists models.
+type fakeLister struct {
+	fakeProvider
+	models []string
+}
+
+func (f fakeLister) Models(context.Context) ([]string, error) { return f.models, nil }
+
+func TestScanListsModels(t *testing.T) {
+	providers := []ports.Provider{
+		fakeLister{fakeProvider{id: "free", version: "1.0"}, []string{"opencode/big-pickle"}},
+		fakeLister{fakeProvider{id: "empty", version: "1.0"}, nil},
+	}
+	results, err := New(providers, &fakeStore{states: map[string]core.ProviderState{}}).Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if results[0].State.Status != core.StatusReady || len(results[0].Models) != 1 {
+		t.Errorf("free = %+v, want ready with its model", results[0])
+	}
+	if results[1].State.Status != core.StatusNotSignedIn {
+		t.Errorf("empty = %s, want not signed in: with no models it cannot run tasks", results[1].State.Status)
 	}
 }

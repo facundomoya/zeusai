@@ -7,20 +7,19 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 
+	"github.com/charmbracelet/x/term"
+
 	"zeusai/internal/adapters/antigravity"
-	"zeusai/internal/adapters/apiagent"
 	"zeusai/internal/adapters/claude"
 	"zeusai/internal/adapters/codex"
 	"zeusai/internal/adapters/copilot"
 	"zeusai/internal/adapters/gemini"
 	"zeusai/internal/adapters/opencode"
 	"zeusai/internal/adapters/storage/config"
-	"zeusai/internal/adapters/storage/keyring"
 	"zeusai/internal/adapters/storage/sqlite"
 	"zeusai/internal/core"
 	"zeusai/internal/detector"
@@ -46,6 +45,9 @@ func run() error {
 		fmt.Println("zeusai", version)
 		return nil
 	}
+	if flag.NArg() > 0 {
+		return fmt.Errorf("zeusai takes no commands: type zeusai and choose init or config")
+	}
 
 	dir, err := dataDir()
 	if err != nil {
@@ -70,52 +72,123 @@ func run() error {
 	providers.Register(gemini.Provider{})
 	providers.Register(codex.Provider{})
 	providers.Register(opencode.Provider{})
-	for _, p := range apiagent.All(keyring.Store{}) {
-		providers.Register(p)
-	}
+	// API keys join once Zeus runs tasks through its own agent (phase 8).
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	fmt.Print(ui.Logo)
-	fmt.Printf(" AI task router  %s\n\n", version)
-	fmt.Println(" Scanning providers...")
-	fmt.Println()
-
-	results, err := detector.New(providers.All(), store).Scan(ctx)
-	if err != nil {
-		return err
+	detect := detector.New(providers.All(), store)
+	if !isTerminal() {
+		return printProviders(cfg, providers.All(), scanInBackground(ctx, detect))
 	}
-	if needsSetup(cfg, providers.All()) && isTerminal() {
-		if cfg, err = runSetup(ctx, cfg, providers.All(), results, configs, store); err != nil {
+	for {
+		// The AIs are checked again every time, while the start screen is open,
+		// so an AI installed or signed in meanwhile is found and choosing feels instant.
+		scan := scanInBackground(ctx, detect)
+		choice, err := ui.RunStart(configured(cfg))
+		if err != nil || choice == ui.StartQuit {
+			return err
+		}
+		results, err := scan()
+		if err != nil {
+			return err
+		}
+		if choice == ui.StartInit {
+			quit, err := runMain(ctx, cfg, providers.All(), results, store)
+			if err != nil || quit {
+				return err
+			}
+			continue
+		}
+		for {
+			var searchAgain bool
+			if cfg, searchAgain, err = runSetup(ctx, cfg, providers.All(), results, configs, store); err != nil || !searchAgain {
+				break
+			}
+			fmt.Println(" Searching for AIs...")
+			if results, err = detect.Scan(ctx); err != nil {
+				break
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
-	for i, r := range results {
-		if pc, known := cfg.Providers[providers.All()[i].ID()]; known && !pc.Enabled {
-			r.State.Status = core.StatusDisabled
+}
+
+// scanInBackground starts checking the AIs and returns a function that waits for the result.
+func scanInBackground(ctx context.Context, d *detector.Detector) func() ([]detector.Result, error) {
+	done := make(chan struct{})
+	var results []detector.Result
+	var err error
+	go func() {
+		results, err = d.Scan(ctx)
+		close(done)
+	}()
+	return func() ([]detector.Result, error) {
+		<-done
+		return results, err
+	}
+}
+
+// isTerminal reports whether Zeus runs in an interactive console.
+// A plain file-mode check is not enough: on Windows the null device looks like a console.
+func isTerminal() bool {
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+}
+
+// configured reports whether config was saved with at least one AI turned on.
+func configured(cfg core.Config) bool {
+	for _, pc := range cfg.Providers {
+		if pc.Enabled {
+			return true
 		}
+	}
+	return false
+}
+
+// printProviders is all Zeus does without a console (a script or a pipe).
+func printProviders(cfg core.Config, providers []ports.Provider, scan func() ([]detector.Result, error)) error {
+	results, err := scan()
+	if err != nil {
+		return err
+	}
+	for _, r := range providerRows(cfg, providers, results) {
 		fmt.Println(ui.ProviderLine(r.Name, r.State))
 	}
+	return nil
+}
 
-	fmt.Printf("\n Mode: %s    Priority: %s\n", cfg.Mode, cfg.Priority)
+// providerRows are the AIs as the screens show them; AIs the user turned off show as disabled.
+// results and providers are in the same order, as the detector returns them.
+func providerRows(cfg core.Config, providers []ports.Provider, results []detector.Result) []ui.ProviderRow {
+	rows := make([]ui.ProviderRow, len(results))
+	for i, r := range results {
+		if pc, known := cfg.Providers[providers[i].ID()]; known && !pc.Enabled {
+			r.State.Status = core.StatusDisabled
+		}
+		rows[i] = ui.ProviderRow{Name: r.Name, Website: providers[i].Website(), State: r.State}
+	}
+	return rows
+}
 
-	p, runner, ok := pickRunner(cfg, providers.All(), results)
-	if !ok {
-		fmt.Println(ui.Error("No provider is ready to run tasks. Install or sign in to one above."))
-		return nil
+// runMain opens the main screen, where the user works on tasks.
+// It reports whether the user quit Zeus rather than going back to the start screen.
+func runMain(ctx context.Context, cfg core.Config, providers []ports.Provider, results []detector.Result, store *sqlite.Store) (bool, error) {
+	models, err := allModels(providers, results)
+	if err != nil {
+		return true, err
 	}
 	workDir, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("find current folder: %w", err)
+		return true, fmt.Errorf("find current folder: %w", err)
 	}
-	tasks := engine.New(store)
-	run := func(ctx context.Context, prompt string, out io.Writer) error {
-		return tasks.Run(ctx, workDir, prompt, p, runner, out)
+	info := ui.AppInfo{Version: version, Folder: workDir, Providers: providerRows(cfg, providers, results)}
+	on := func(id string) bool { return cfg.Providers[id].Enabled }
+	if list := candidates(providers, results, models, on); len(list) > 0 {
+		info.Tasks = engine.New(store, workDir, list, cfg.Tasks)
 	}
-	fmt.Println(" Type a task and press Enter. Type exit to quit.")
-	promptLoop(ctx, os.Stdin, os.Stdout, p, run)
-	return nil
+	return ui.RunApp(ctx, info)
 }
 
 // dataDir returns the folder for zeusai.db and config.yaml, creating it if needed.

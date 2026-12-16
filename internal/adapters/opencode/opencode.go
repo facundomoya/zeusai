@@ -3,9 +3,9 @@ package opencode
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"io"
-	"regexp"
+	"strings"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
@@ -13,49 +13,87 @@ import (
 )
 
 var (
-	_ ports.Provider = Provider{}
-	_ ports.Runner   = Provider{}
+	_ ports.Provider    = Provider{}
+	_ ports.Runner      = Provider{}
+	_ ports.ModelLister = Provider{}
 )
-
-// noCredentials matches the "0 credentials" line of "opencode auth list"
-// without matching "10 credentials".
-var noCredentials = regexp.MustCompile(`\b0 credentials\b`)
 
 // Provider is the OpenCode adapter.
 type Provider struct{}
 
-// ID returns the provider key.
 func (Provider) ID() string { return "opencode" }
 
-// Name returns the name shown to the user.
 func (Provider) Name() string { return "OpenCode" }
 
-// Hint tells the user how to install and add a provider.
-func (Provider) Hint() string {
-	return "Install: see https://opencode.ai   Add a provider: opencode auth login"
+func (Provider) Website() string { return "opencode.ai" }
+
+func (Provider) DefaultAccess() core.Access { return core.AccessFree }
+
+// Detect checks that opencode is installed.
+func (Provider) Detect(ctx context.Context) (string, error) {
+	return cli.Version(ctx, "opencode", "--version")
 }
 
-// DefaultAccess is how this provider is usually paid for.
-func (Provider) DefaultAccess() core.Access { return core.AccessUnknown }
-
-// Detect checks that opencode is installed and has at least one provider configured.
-func (Provider) Detect(ctx context.Context) (string, error) {
-	version, err := cli.Version(ctx, "opencode", "--version")
+// Models lists what "opencode models" prints, one "provider/model" per line:
+// OpenCode's own free models plus those of the providers the user signed in to.
+func (Provider) Models(ctx context.Context) ([]string, error) {
+	out, err := cli.Run(ctx, "opencode", "models")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	out, err := cli.Run(ctx, "opencode", "auth", "list")
-	if err != nil {
-		return version, err
+	var models []string
+	for _, line := range strings.Fields(out) {
+		if strings.Contains(line, "/") {
+			models = append(models, line)
+		}
 	}
-	if noCredentials.MatchString(out) {
-		return version, fmt.Errorf("opencode has no provider: %w", core.ErrNotSignedIn)
-	}
-	return version, nil
+	return models, nil
 }
 
 // Run runs the prompt with "opencode run". OpenCode allows edits by default,
-// following the permissions the user set in it.
-func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "opencode", "run", prompt)
+// following the permissions the user set in it. It reads OpenCode's JSON
+// events to show the answer and to count tokens.
+func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+	args := []string{"run", prompt, "--format", "json"}
+	if model != "" {
+		args = append(args, "-m", model)
+	}
+	var usage core.Usage
+	err := cli.JSONLines(ctx, out, func(line []byte) { usage = readEvent(line, out, usage) }, "opencode", args...)
+	return usage, err
+}
+
+// event is the part of OpenCode's JSON events that Zeus reads.
+type event struct {
+	Type string `json:"type"`
+	Part struct {
+		Text   string `json:"text"`
+		Tokens struct {
+			Input  int `json:"input"`
+			Output int `json:"output"`
+		} `json:"tokens"`
+	} `json:"part"`
+	Error struct {
+		Data struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	} `json:"error"`
+}
+
+// readEvent writes the answer's text, or an error, to out and adds each step's tokens to usage.
+func readEvent(line []byte, out io.Writer, usage core.Usage) core.Usage {
+	var e event
+	if json.Unmarshal(line, &e) != nil {
+		return usage
+	}
+	switch e.Type {
+	case "text":
+		io.WriteString(out, e.Part.Text+"\n")
+	case "error":
+		io.WriteString(out, e.Error.Data.Message+"\n")
+	case "step_finish":
+		usage.InputTokens += e.Part.Tokens.Input
+		usage.OutputTokens += e.Part.Tokens.Output
+	}
+	return usage
 }

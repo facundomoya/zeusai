@@ -12,6 +12,13 @@ const (
 	OutcomeCancelled Outcome = "cancelled"
 )
 
+// Usage is what a task used, as far as the AI tool reports it. Zero means not reported.
+type Usage struct {
+	InputTokens     int
+	OutputTokens    int
+	PremiumRequests int // Copilot counts requests to its larger models
+}
+
 // Event records one task. Zeus saves it after every task, always.
 type Event struct {
 	ID           int64
@@ -23,6 +30,7 @@ type Event struct {
 	Model        string
 	Outcome      Outcome
 	Duration     time.Duration
+	Usage        Usage
 	FilesChanged []string
 	Attachments  []string // paths only, never file contents
 }

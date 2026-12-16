@@ -31,8 +31,8 @@ func TestOpenTwiceKeepsSchemaVersion(t *testing.T) {
 		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			t.Fatalf("read version: %v", err)
 		}
-		if version != 1 {
-			t.Errorf("open #%d: schema version = %d, want 1", i+1, version)
+		if version != 2 {
+			t.Errorf("open #%d: schema version = %d, want 2", i+1, version)
 		}
 		s.Close()
 	}
@@ -77,9 +77,17 @@ func TestSearch(t *testing.T) {
 	eventID, err := s.AddEvent(ctx, core.Event{
 		ProjectID: project, CreatedAt: time.Now(), Prompt: "fix login",
 		TaskType: "debug", Provider: "claude", Model: "sonnet", Outcome: core.OutcomeOK,
+		Usage: core.Usage{InputTokens: 1200, OutputTokens: 80, PremiumRequests: 1},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var in, out, premium int
+	if err := s.db.QueryRow("SELECT input_tokens, output_tokens, premium_requests FROM events WHERE id = ?", eventID).Scan(&in, &out, &premium); err != nil {
+		t.Fatal(err)
+	}
+	if in != 1200 || out != 80 || premium != 1 {
+		t.Errorf("saved usage = %d, %d, %d; want 1200, 80, 1", in, out, premium)
 	}
 	memories := []core.Memory{
 		{ProjectID: project, Kind: core.MemorySummary, Content: "Fixed the login middleware in auth.go", EventID: eventID},

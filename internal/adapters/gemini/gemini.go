@@ -18,18 +18,12 @@ var (
 // Provider is the Gemini CLI adapter.
 type Provider struct{}
 
-// ID returns the provider key.
 func (Provider) ID() string { return "gemini" }
 
-// Name returns the name shown to the user.
 func (Provider) Name() string { return "Gemini CLI" }
 
-// Hint tells the user how to install and sign in.
-func (Provider) Hint() string {
-	return "Install: npm install -g @google/gemini-cli   Sign in: run gemini once"
-}
+func (Provider) Website() string { return "geminicli.com" }
 
-// DefaultAccess is how this provider is usually paid for.
 // Free and Google AI Pro users moved to Antigravity CLI; Gemini CLI remains
 // for Code Assist plans and API keys, so the access is not known up front.
 func (Provider) DefaultAccess() core.Access { return core.AccessUnknown }
@@ -42,6 +36,10 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 }
 
 // Run runs the prompt with "gemini -p", allowed to edit files.
-func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "gemini", "-p", prompt, "--approval-mode=auto_edit")
+func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+	args := []string{"-p", prompt, "--approval-mode=auto_edit"}
+	if model != "" {
+		args = append(args, "-m", model)
+	}
+	return core.Usage{}, cli.Stream(ctx, out, "gemini", args...)
 }

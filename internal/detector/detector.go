@@ -1,9 +1,10 @@
-// Package detector finds which AI providers are available, checking all of them in parallel at startup.
+// Package detector finds which AI providers are available, checking all of them in parallel.
 package detector
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -14,10 +15,12 @@ import (
 // checkTimeout bounds each provider check, so one slow tool never blocks startup.
 const checkTimeout = 5 * time.Second
 
-// Result is what the detector found for one provider.
+// Result is what the detector found for one provider. Models is set for
+// providers that list the models the user can use.
 type Result struct {
-	Name  string
-	State core.ProviderState
+	Name   string
+	State  core.ProviderState
+	Models []string
 }
 
 // Detector checks providers and saves what it finds.
@@ -38,7 +41,7 @@ func (d *Detector) Scan(ctx context.Context) ([]Result, error) {
 	var wg sync.WaitGroup
 	for i, p := range d.providers {
 		wg.Go(func() {
-			results[i] = Result{Name: p.Name(), State: d.check(ctx, p)}
+			results[i] = d.check(ctx, p)
 		})
 	}
 	wg.Wait()
@@ -51,10 +54,12 @@ func (d *Detector) Scan(ctx context.Context) ([]Result, error) {
 	return results, nil
 }
 
-func (d *Detector) check(ctx context.Context, p ports.Provider) core.ProviderState {
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
-	version, err := p.Detect(ctx)
+func (d *Detector) check(ctx context.Context, p ports.Provider) Result {
+	version, err := detect(ctx, p)
+	var models []string
+	if lister, ok := p.(ports.ModelLister); ok && err == nil {
+		models, err = listModels(ctx, lister)
+	}
 
 	state := core.ProviderState{
 		Provider:  p.ID(),
@@ -67,7 +72,24 @@ func (d *Detector) check(ctx context.Context, p ports.Provider) core.ProviderSta
 	if prev, err := d.store.State(ctx, p.ID()); err == nil {
 		state.Access, state.Plan = prev.Access, prev.Plan
 	}
-	return state
+	return Result{Name: p.Name(), State: state, Models: models}
+}
+
+func detect(ctx context.Context, p ports.Provider) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	return p.Detect(ctx)
+}
+
+// listModels gets the models a provider offers; with none, it cannot run tasks.
+func listModels(ctx context.Context, lister ports.ModelLister) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	models, err := lister.Models(ctx)
+	if err == nil && len(models) == 0 {
+		err = fmt.Errorf("no models: %w", core.ErrNotSignedIn)
+	}
+	return models, err
 }
 
 func statusFor(err error) core.Status {

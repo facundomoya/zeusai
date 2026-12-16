@@ -33,10 +33,11 @@ func (s *Store) ProjectID(ctx context.Context, path string) (int64, error) {
 // AddEvent saves a task and returns its id.
 func (s *Store) AddEvent(ctx context.Context, e core.Event) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO events (project_id, created_at, prompt, task_type, provider, model, outcome, duration_ms, files_changed, attachments)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ProjectID, formatTime(e.CreatedAt), e.Prompt, e.TaskType, e.Provider, e.Model,
-		e.Outcome, e.Duration.Milliseconds(), toJSON(e.FilesChanged), toJSON(e.Attachments))
+		`INSERT INTO events (project_id, created_at, prompt, task_type, provider, model, outcome, duration_ms,
+		 input_tokens, output_tokens, premium_requests, files_changed, attachments)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ProjectID, formatTime(e.CreatedAt), e.Prompt, e.TaskType, e.Provider, e.Model, e.Outcome, e.Duration.Milliseconds(),
+		e.Usage.InputTokens, e.Usage.OutputTokens, e.Usage.PremiumRequests, toJSON(e.FilesChanged), toJSON(e.Attachments))
 	if err != nil {
 		return 0, fmt.Errorf("add event: %w", err)
 	}
