@@ -3,13 +3,17 @@ package claude
 
 import (
 	"context"
+	"io"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
 	"zeusai/internal/ports"
 )
 
-var _ ports.Provider = Provider{}
+var (
+	_ ports.Provider = Provider{}
+	_ ports.Runner   = Provider{}
+)
 
 // Provider is the Claude Code adapter.
 type Provider struct{}
@@ -36,4 +40,9 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return version, cli.SignedIn(ctx, "claude", "auth", "status")
+}
+
+// Run runs the prompt with "claude -p".
+func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
+	return cli.Stream(ctx, out, "claude", "-p", prompt)
 }

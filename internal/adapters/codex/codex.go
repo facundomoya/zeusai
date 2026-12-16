@@ -3,13 +3,17 @@ package codex
 
 import (
 	"context"
+	"io"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
 	"zeusai/internal/ports"
 )
 
-var _ ports.Provider = Provider{}
+var (
+	_ ports.Provider = Provider{}
+	_ ports.Runner   = Provider{}
+)
 
 // Provider is the Codex CLI adapter.
 type Provider struct{}
@@ -36,4 +40,9 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return version, cli.SignedIn(ctx, "codex", "login", "status")
+}
+
+// Run runs the prompt with "codex exec".
+func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
+	return cli.Stream(ctx, out, "codex", "exec", prompt)
 }

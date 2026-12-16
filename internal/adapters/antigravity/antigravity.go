@@ -4,13 +4,17 @@ package antigravity
 
 import (
 	"context"
+	"io"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
 	"zeusai/internal/ports"
 )
 
-var _ ports.Provider = Provider{}
+var (
+	_ ports.Provider = Provider{}
+	_ ports.Runner   = Provider{}
+)
 
 // Provider is the Antigravity CLI adapter.
 type Provider struct{}
@@ -34,4 +38,9 @@ func (Provider) DefaultAccess() core.Access { return core.AccessFree }
 // it exits with 0 when signed in and 1 when not, and a missing agy is not found.
 func (Provider) Detect(ctx context.Context) (string, error) {
 	return "", cli.SignedIn(ctx, "agy", "login", "--status")
+}
+
+// Run runs the prompt with "agy -p".
+func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
+	return cli.Stream(ctx, out, "agy", "-p", prompt)
 }
