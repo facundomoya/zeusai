@@ -3,13 +3,17 @@ package copilot
 
 import (
 	"context"
+	"io"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
 	"zeusai/internal/ports"
 )
 
-var _ ports.Provider = Provider{}
+var (
+	_ ports.Provider = Provider{}
+	_ ports.Runner   = Provider{}
+)
 
 // Provider is the Copilot CLI adapter.
 type Provider struct{}
@@ -33,4 +37,9 @@ func (Provider) DefaultAccess() core.Access { return core.AccessSubscription }
 // tool's credentials, so a signed-out user is found when a task first runs.
 func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "copilot", "version")
+}
+
+// Run runs the prompt with "copilot -p", silent so only the answer is shown.
+func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
+	return cli.Stream(ctx, out, "copilot", "-p", prompt, "-s")
 }

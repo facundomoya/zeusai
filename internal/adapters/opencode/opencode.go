@@ -4,6 +4,7 @@ package opencode
 import (
 	"context"
 	"fmt"
+	"io"
 	"regexp"
 
 	"zeusai/internal/adapters/cli"
@@ -11,7 +12,10 @@ import (
 	"zeusai/internal/ports"
 )
 
-var _ ports.Provider = Provider{}
+var (
+	_ ports.Provider = Provider{}
+	_ ports.Runner   = Provider{}
+)
 
 // noCredentials matches the "0 credentials" line of "opencode auth list"
 // without matching "10 credentials".
@@ -48,4 +52,9 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 		return version, fmt.Errorf("opencode has no provider: %w", core.ErrNotSignedIn)
 	}
 	return version, nil
+}
+
+// Run runs the prompt with "opencode run".
+func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
+	return cli.Stream(ctx, out, "opencode", "run", prompt)
 }

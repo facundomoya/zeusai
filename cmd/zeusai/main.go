@@ -97,6 +97,14 @@ func run() error {
 	}
 
 	fmt.Printf("\n Mode: %s    Priority: %s\n", cfg.Mode, cfg.Priority)
+
+	p, runner, ok := pickRunner(cfg, providers.All(), results)
+	if !ok {
+		fmt.Println(ui.Error("No provider is ready to run tasks. Install or sign in to one above."))
+		return nil
+	}
+	fmt.Println(" Type a task and press Enter. Type exit to quit.")
+	promptLoop(ctx, os.Stdin, os.Stdout, p, runner)
 	return nil
 }
 
