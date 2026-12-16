@@ -3,13 +3,17 @@ package gemini
 
 import (
 	"context"
+	"io"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
 	"zeusai/internal/ports"
 )
 
-var _ ports.Provider = Provider{}
+var (
+	_ ports.Provider = Provider{}
+	_ ports.Runner   = Provider{}
+)
 
 // Provider is the Gemini CLI adapter.
 type Provider struct{}
@@ -35,4 +39,9 @@ func (Provider) DefaultAccess() core.Access { return core.AccessUnknown }
 // when a task first runs.
 func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "gemini", "--version")
+}
+
+// Run runs the prompt with "gemini -p".
+func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
+	return cli.Stream(ctx, out, "gemini", "-p", prompt)
 }

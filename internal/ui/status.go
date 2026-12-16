@@ -38,3 +38,8 @@ func statusLabel(s core.Status) string {
 func words(s string) string {
 	return strings.ReplaceAll(s, "_", " ")
 }
+
+// Error renders a message that needs the user's attention.
+func Error(msg string) string {
+	return red.Render(" " + msg)
+}

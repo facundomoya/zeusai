@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"time"
@@ -31,6 +32,24 @@ func Run(ctx context.Context, name string, args ...string) (string, error) {
 		return strings.TrimSpace(out.String()), fmt.Errorf("%s: %w", name, err)
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+// Stream runs a command and writes its output to out as it comes.
+// The command gets no input, so a tool that asks a question fails instead of waiting.
+// A missing program returns core.ErrNotFound; a non-zero exit returns a wrapped *exec.ExitError.
+func Stream(ctx context.Context, out io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("%s: %w", name, core.ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
 }
 
 // SignedIn runs a status command that exits with 0 only when the user is signed in.

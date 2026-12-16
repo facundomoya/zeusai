@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"io"
 
 	"zeusai/internal/core"
 )
@@ -20,4 +21,10 @@ type Provider interface {
 	// It returns core.ErrNotFound, core.ErrNotSignedIn or core.ErrInvalidKey
 	// when it cannot; the version may still be set when signed out.
 	Detect(ctx context.Context) (version string, err error)
+}
+
+// Runner is a provider that can run a prompt. Its tool works in the current
+// folder and writes the AI's answer to out exactly as the AI gives it.
+type Runner interface {
+	Run(ctx context.Context, prompt string, out io.Writer) error
 }
