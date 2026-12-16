@@ -26,10 +26,14 @@ func pickRunner(cfg core.Config, providers []ports.Provider, results []detector.
 	return nil, nil, false
 }
 
-// promptLoop reads one prompt per line and runs it, until "exit" or the end of input.
-func promptLoop(ctx context.Context, in io.Reader, out io.Writer, p ports.Provider, runner ports.Runner) {
+// runFunc runs one prompt and writes the answer to out.
+type runFunc func(ctx context.Context, prompt string, out io.Writer) error
+
+// promptLoop reads one prompt per line and runs it with the provider, until
+// "exit", the end of input or Ctrl+C. Zeus's loading bar shows until the answer starts.
+func promptLoop(ctx context.Context, in io.Reader, out io.Writer, p ports.Provider, run runFunc) {
 	lines := bufio.NewScanner(in)
-	for ctx.Err() == nil { // Ctrl+C stops the loop
+	for ctx.Err() == nil {
 		fmt.Fprint(out, "\n > ")
 		if !lines.Scan() {
 			fmt.Fprintln(out)
@@ -42,8 +46,11 @@ func promptLoop(ctx context.Context, in io.Reader, out io.Writer, p ports.Provid
 		case "exit":
 			return
 		}
-		fmt.Fprintf(out, "\n Running with %s...\n\n", p.Name())
-		if err := runner.Run(ctx, prompt, out); err != nil {
+		fmt.Fprintf(out, "\n%s\n\n", ui.AnswerHeader(p.Name(), ""))
+		loading := ui.StartLoading(out)
+		err := run(ctx, prompt, loading)
+		loading.Stop()
+		if err != nil {
 			fmt.Fprintln(out, ui.Error(err.Error()))
 		}
 	}

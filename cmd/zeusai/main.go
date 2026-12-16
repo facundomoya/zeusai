@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"zeusai/internal/adapters/storage/sqlite"
 	"zeusai/internal/core"
 	"zeusai/internal/detector"
+	"zeusai/internal/engine"
 	"zeusai/internal/ports"
 	"zeusai/internal/registry"
 	"zeusai/internal/ui"
@@ -103,8 +105,16 @@ func run() error {
 		fmt.Println(ui.Error("No provider is ready to run tasks. Install or sign in to one above."))
 		return nil
 	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("find current folder: %w", err)
+	}
+	tasks := engine.New(store)
+	run := func(ctx context.Context, prompt string, out io.Writer) error {
+		return tasks.Run(ctx, workDir, prompt, p, runner, out)
+	}
 	fmt.Println(" Type a task and press Enter. Type exit to quit.")
-	promptLoop(ctx, os.Stdin, os.Stdout, p, runner)
+	promptLoop(ctx, os.Stdin, os.Stdout, p, run)
 	return nil
 }
 

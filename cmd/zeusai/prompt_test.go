@@ -71,10 +71,13 @@ func TestPromptLoop(t *testing.T) {
 	in := strings.NewReader("fix the bug\n\n  add tests  \nexit\nnot run\n")
 	var out strings.Builder
 
-	promptLoop(context.Background(), in, &out, runner, runner)
+	promptLoop(context.Background(), in, &out, runner, runner.Run)
 
 	if strings.Join(prompts, "|") != "fix the bug|add tests" {
 		t.Errorf("prompts = %q", prompts)
+	}
+	if !strings.Contains(out.String(), "Fake good  model: default") {
+		t.Errorf("output does not name the AI and model: %q", out.String())
 	}
 	if !strings.Contains(out.String(), "answer to fix the bug") {
 		t.Errorf("output is missing the answer: %q", out.String())

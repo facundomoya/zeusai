@@ -42,7 +42,7 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return version, cli.SignedIn(ctx, "claude", "auth", "status")
 }
 
-// Run runs the prompt with "claude -p".
+// Run runs the prompt with "claude -p", allowed to edit files in the current folder.
 func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "claude", "-p", prompt)
+	return cli.Stream(ctx, out, "claude", "-p", prompt, "--permission-mode", "acceptEdits")
 }

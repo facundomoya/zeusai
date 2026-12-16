@@ -40,7 +40,8 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return "", cli.SignedIn(ctx, "agy", "login", "--status")
 }
 
-// Run runs the prompt with "agy -p".
+// Run runs the prompt with "agy -p", allowed to edit files in the workspace
+// but not to run terminal commands.
 func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "agy", "-p", prompt)
+	return cli.Stream(ctx, out, "agy", "-p", prompt, "--mode=accept-edits")
 }

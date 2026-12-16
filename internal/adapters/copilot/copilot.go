@@ -39,7 +39,8 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "copilot", "version")
 }
 
-// Run runs the prompt with "copilot -p", silent so only the answer is shown.
+// Run runs the prompt with "copilot -p", silent so only the answer is shown,
+// allowed to write files but not to run shell commands.
 func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "copilot", "-p", prompt, "-s")
+	return cli.Stream(ctx, out, "copilot", "-p", prompt, "-s", "--allow-tool=write")
 }

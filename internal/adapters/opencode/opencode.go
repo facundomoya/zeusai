@@ -54,7 +54,8 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return version, nil
 }
 
-// Run runs the prompt with "opencode run".
+// Run runs the prompt with "opencode run". OpenCode allows edits by default,
+// following the permissions the user set in it.
 func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
 	return cli.Stream(ctx, out, "opencode", "run", prompt)
 }

@@ -41,7 +41,7 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "gemini", "--version")
 }
 
-// Run runs the prompt with "gemini -p".
+// Run runs the prompt with "gemini -p", allowed to edit files.
 func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "gemini", "-p", prompt)
+	return cli.Stream(ctx, out, "gemini", "-p", prompt, "--approval-mode=auto_edit")
 }

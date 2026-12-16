@@ -42,7 +42,8 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return version, cli.SignedIn(ctx, "codex", "login", "status")
 }
 
-// Run runs the prompt with "codex exec".
+// Run runs the prompt with "codex exec", allowed to edit files in the current folder
+// (codex exec is read-only by default).
 func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "codex", "exec", prompt)
+	return cli.Stream(ctx, out, "codex", "exec", "--sandbox", "workspace-write", prompt)
 }
