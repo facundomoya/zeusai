@@ -27,10 +27,9 @@ func TestRank(t *testing.T) {
 		want string
 	}{
 		{core.TaskArchitecture, "opus"},
-		{core.TaskDebug, "sonnet"},
-		{core.TaskFeature, "sonnet"},
-		{core.TaskSmall, "haiku"},
-		{core.TaskCommit, "haiku"},
+		{core.TaskImplement, "sonnet"},
+		{core.TaskTests, "sonnet"},
+		{core.TaskExplain, "haiku"},
 	}
 	for _, tt := range tests {
 		options := Rank(tt.task, claudeModels(t))
@@ -45,7 +44,7 @@ func TestRankKeepsOrderOnTies(t *testing.T) {
 	first, second := same, same
 	first.Name, second.Name = "first", "second"
 
-	options := Rank(core.TaskDebug, []Candidate{{Model: first}, {Model: second}})
+	options := Rank(core.TaskImplement, []Candidate{{Model: first}, {Model: second}})
 	if options[0].Model.Name != "first" {
 		t.Error("a tie changed the candidates' order")
 	}

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"zeusai/internal/classifier"
 	"zeusai/internal/core"
 	"zeusai/internal/memory"
 	"zeusai/internal/ports"
@@ -24,6 +23,8 @@ const (
 	maxRelated       = 3
 	maxListed        = 20
 )
+
+var errNoAnswer = errors.New("it finished without saying anything")
 
 type Engine struct {
 	memory     ports.MemoryStore
@@ -40,14 +41,7 @@ func New(memory ports.MemoryStore, states ports.UsageStore, dir string, candidat
 	return &Engine{memory: memory, states: states, dir: dir, candidates: candidates, tasks: tasks, limited: map[string]time.Time{}}
 }
 
-type Plan struct {
-	Prompt   string
-	TaskType core.TaskType
-	Options  []router.Option
-}
-
-func (e *Engine) Plan(prompt string) Plan {
-	task := classifier.Classify(prompt)
+func (e *Engine) options(task core.TaskType) []router.Option {
 	available := slices.DeleteFunc(slices.Clone(e.candidates), func(c router.Candidate) bool { return e.isLimited(c.Provider.ID()) })
 	options := router.Rank(task, available)
 	chosen := slices.IndexFunc(options, func(o router.Option) bool { return o.Matches(e.tasks[task]) })
@@ -55,26 +49,33 @@ func (e *Engine) Plan(prompt string) Plan {
 		first := options[chosen]
 		options = slices.Insert(slices.Delete(options, chosen, chosen+1), 0, first)
 	}
-	return Plan{Prompt: prompt, TaskType: task, Options: options}
+	return options
 }
 
-func (e *Engine) Run(ctx context.Context, plan Plan, choice router.Option, out io.Writer) (core.Usage, error) {
+func (e *Engine) Choice(task core.TaskType) (router.Option, bool) {
+	options := e.options(task)
+	if len(options) == 0 {
+		return router.Option{}, false
+	}
+	return options[0], true
+}
+
+func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.Writer) (core.Usage, error) {
 	projectID, err := e.memory.ProjectID(ctx, e.dir)
 	if err != nil {
 		return core.Usage{}, err
 	}
-	prompt, err := e.recall(ctx, projectID, plan.Prompt)
-	if err != nil {
-		return core.Usage{}, err
+	prompt := job.prompt(task)
+	if task == core.TaskArchitecture {
+		if prompt, err = e.recall(ctx, projectID, job.Request, prompt); err != nil {
+			return core.Usage{}, err
+		}
 	}
-	rest := slices.DeleteFunc(slices.Clone(plan.Options), func(o router.Option) bool {
-		return o.Provider.ID() == choice.Provider.ID() && o.Model.ID == choice.Model.ID
-	})
 
 	var usage core.Usage
 	var failed *router.Option
 	tried := 0
-	for _, o := range append([]router.Option{choice}, rest...) {
+	for _, o := range e.options(task) {
 		if tried == maxAttempts {
 			break
 		}
@@ -86,8 +87,16 @@ func (e *Engine) Run(ctx context.Context, plan Plan, choice router.Option, out i
 		}
 		tried++
 		answer := &recorder{w: out}
-		usage, err = e.attempt(ctx, projectID, plan, prompt, o, answer)
-		if err == nil || ctx.Err() != nil || answer.text.Len() > 0 {
+		var eventID int64
+		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, o, answer)
+		if err == nil {
+			job.finish(task, answer.text.String())
+			if task == core.TaskExplain || job.Answered {
+				return usage, e.remember(ctx, projectID, eventID, job.Request, o, answer.text.String())
+			}
+			return usage, nil
+		}
+		if ctx.Err() != nil || answer.said() {
 			return usage, err
 		}
 		failed = &o
@@ -98,9 +107,12 @@ func (e *Engine) Run(ctx context.Context, plan Plan, choice router.Option, out i
 	return usage, err
 }
 
-func (e *Engine) attempt(ctx context.Context, projectID int64, plan Plan, prompt string, o router.Option, answer *recorder) (core.Usage, error) {
+func (e *Engine) attempt(ctx context.Context, projectID int64, request string, task core.TaskType, prompt string, o router.Option, answer *recorder) (core.Usage, int64, error) {
 	start := time.Now()
-	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, answer)
+	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, task == core.TaskTests, answer)
+	if runErr == nil && !answer.said() {
+		runErr = errNoAnswer
+	}
 	if errors.Is(runErr, core.ErrLimitReached) {
 		e.limit(ctx, o.Provider.ID(), runErr)
 	}
@@ -111,35 +123,36 @@ func (e *Engine) attempt(ctx context.Context, projectID int64, plan Plan, prompt
 	event := core.Event{
 		ProjectID: projectID,
 		CreatedAt: start,
-		Prompt:    plan.Prompt,
-		TaskType:  string(plan.TaskType),
+		Prompt:    request,
+		TaskType:  string(task),
 		Provider:  o.Provider.ID(),
 		Model:     o.Model.ID,
 		Outcome:   outcomeOf(ctx, runErr),
 		Duration:  time.Since(start),
 		Usage:     usage,
 	}
-	ctx = context.WithoutCancel(ctx)
-	eventID, err := e.memory.AddEvent(ctx, event)
+	eventID, err := e.memory.AddEvent(context.WithoutCancel(ctx), event)
 	if err != nil {
-		return usage, errors.Join(runErr, fmt.Errorf("record task: %w", err))
+		return usage, 0, errors.Join(runErr, fmt.Errorf("record task: %w", err))
 	}
-	if runErr != nil {
-		return usage, runErr
-	}
-	summary := memory.Summary(plan.Prompt, o.Provider.Name()+", model "+o.Model.Name, answer.text.String())
-	if err := e.memory.AddMemory(ctx, core.Memory{ProjectID: projectID, CreatedAt: time.Now(), Kind: core.MemorySummary, Content: summary, EventID: eventID}); err != nil {
-		return usage, fmt.Errorf("remember task: %w", err)
-	}
-	return usage, nil
+	return usage, eventID, runErr
 }
 
-func (e *Engine) recall(ctx context.Context, projectID int64, prompt string) (string, error) {
+func (e *Engine) remember(ctx context.Context, projectID, eventID int64, request string, o router.Option, answer string) error {
+	summary := memory.Summary(request, o.Provider.Name()+", model "+o.Model.Name, answer)
+	m := core.Memory{ProjectID: projectID, CreatedAt: time.Now(), Kind: core.MemorySummary, Content: summary, EventID: eventID}
+	if err := e.memory.AddMemory(context.WithoutCancel(ctx), m); err != nil {
+		return fmt.Errorf("remember task: %w", err)
+	}
+	return nil
+}
+
+func (e *Engine) recall(ctx context.Context, projectID int64, query, prompt string) (string, error) {
 	notes, err := e.memory.Memories(ctx, projectID, core.MemoryNote, maxNotes)
 	if err != nil {
 		return "", err
 	}
-	related, err := e.memory.Search(ctx, projectID, prompt, maxRelated+maxNotes)
+	related, err := e.memory.Search(ctx, projectID, query, maxRelated+maxNotes)
 	if err != nil {
 		return "", err
 	}
@@ -221,6 +234,14 @@ type recorder struct {
 	w    io.Writer
 	text strings.Builder
 }
+
+func (r *recorder) Activity(text string) {
+	if w, ok := r.w.(ports.ActivityWriter); ok {
+		w.Activity(text)
+	}
+}
+
+func (r *recorder) said() bool { return strings.TrimSpace(r.text.String()) != "" }
 
 func (r *recorder) Write(p []byte) (int, error) {
 	r.text.Write(p)

@@ -36,7 +36,7 @@ func newModel() setupModel {
 		{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}, Access: core.AccessSubscription, Enabled: true},
 		{ID: "copilot", Name: "Copilot CLI", State: core.ProviderState{Status: core.StatusReady}, Access: core.AccessSubscription, Enabled: true},
 		{ID: "gemini", Name: "Gemini CLI", State: core.ProviderState{Status: core.StatusNotFound}, Website: "geminicli.com"},
-	}, []TaskRow{{Type: core.TaskDebug, Choices: []TaskChoice{sonnet, copilot, haiku}}})
+	}, []TaskRow{{Type: core.TaskImplement, Choices: []TaskChoice{sonnet, copilot, haiku}}})
 }
 
 func TestSetupKeysChangeTheSelectedLine(t *testing.T) {
@@ -100,7 +100,7 @@ func TestSetupEscAsksOnlyWithChanges(t *testing.T) {
 
 func TestSetupExplainsTheSelectedTask(t *testing.T) {
 	m := press(newModel(), down, down)
-	if !strings.Contains(m.View(), "debug: finding and fixing errors") {
+	if !strings.Contains(m.View(), "implement: writes the code, following the plan you approved") {
 		t.Error("the selected task is not explained")
 	}
 }
@@ -124,7 +124,7 @@ func TestSetupView(t *testing.T) {
 	m.ready[0].Access = core.AccessPayPerUse
 	view := plain(m.View())
 
-	for _, want := range []string{"Your AIs", "Claude Code", "on", "Who does each task", "debug            Sonnet                         pay per use", "Save", "Search for AIs again", "geminicli.com", "Pay-per-use AIs charge"} {
+	for _, want := range []string{"Your AIs", "Claude Code", "on", "Who does each step", "implement        Sonnet                         pay per use", "Save", "Search for AIs again", "geminicli.com", "Pay-per-use AIs charge"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -135,10 +135,19 @@ func TestSetupView(t *testing.T) {
 }
 
 func TestSetupWithNoAI(t *testing.T) {
-	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, []TaskRow{{Type: core.TaskDebug}})
+	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, []TaskRow{{Type: core.TaskImplement}})
 	m = press(m, enter, enter)
 
 	if !strings.Contains(m.View(), "No AI found yet") || strings.Contains(m.View(), "Who does each task") || !m.saved {
 		t.Error("with no AI ready, only Save is left to choose")
+	}
+}
+
+func TestSetupNamesTheFirstStepLikeTheMainScreen(t *testing.T) {
+	m := newSetup([]SetupRow{{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}, Enabled: true}},
+		[]TaskRow{{Type: core.TaskArchitecture, Choices: []TaskChoice{sonnet}}})
+	view := plain(press(m, down).View())
+	if !strings.Contains(view, "plan or answer   Sonnet") || !strings.Contains(view, "plan or answer: the first step of every request") || strings.Contains(view, "architecture") {
+		t.Errorf("config must call the first step plan or answer:\n%s", view)
 	}
 }

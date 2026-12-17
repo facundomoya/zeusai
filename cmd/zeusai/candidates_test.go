@@ -23,7 +23,7 @@ func (f fakeProvider) Detect(context.Context) (string, error) {
 
 type fakeRunner struct{ fakeProvider }
 
-func (fakeRunner) Run(context.Context, string, string, io.Writer) (core.Usage, error) {
+func (fakeRunner) Run(context.Context, string, string, bool, io.Writer) (core.Usage, error) {
 	return core.Usage{}, nil
 }
 

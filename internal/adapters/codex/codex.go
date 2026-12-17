@@ -32,7 +32,7 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return version, cli.SignedIn(ctx, "codex", "login", "status")
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+func (Provider) Run(ctx context.Context, prompt, model string, _ bool, out io.Writer) (core.Usage, error) {
 	args := []string{"exec", "--sandbox", "workspace-write"}
 	if model != "" {
 		args = append(args, "-m", model)

@@ -45,20 +45,28 @@ func (Provider) Models(ctx context.Context) ([]string, error) {
 	return models, nil
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
 	args := []string{"run", "--format", "json"}
 	if model != "" {
 		args = append(args, "-m", model)
 	}
+	var env []string
+	if !commands {
+		env = []string{`OPENCODE_CONFIG_CONTENT={"permission":{"bash":"deny"}}`}
+	}
 	r := reader{out: out}
-	err := cli.JSONLines(ctx, out, prompt, r.read, "opencode", args...)
+	err := cli.JSONLines(ctx, out, prompt, env, r.read, "opencode", args...)
 	return r.usage, r.Err("opencode", err)
 }
 
 type event struct {
 	Type string `json:"type"`
 	Part struct {
-		Text   string `json:"text"`
+		Text  string `json:"text"`
+		Tool  string `json:"tool"`
+		State struct {
+			Input map[string]any `json:"input"`
+		} `json:"state"`
 		Tokens struct {
 			Input  int `json:"input"`
 			Output int `json:"output"`
@@ -85,6 +93,8 @@ func (r *reader) read(line []byte) {
 	switch e.Type {
 	case "text":
 		io.WriteString(r.out, e.Part.Text+"\n")
+	case "tool_use":
+		cli.Activity(r.out, e.Part.Tool, e.Part.State.Input)
 	case "error":
 		r.Failure = e.Error.Data.Message
 	case "step_finish":

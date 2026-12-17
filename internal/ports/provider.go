@@ -18,7 +18,11 @@ type Provider interface {
 }
 
 type Runner interface {
-	Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error)
+	Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error)
+}
+
+type ActivityWriter interface {
+	Activity(text string)
 }
 
 type ModelLister interface {

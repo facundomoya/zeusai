@@ -10,11 +10,15 @@ import (
 const resultLength = 600
 
 func Summary(prompt, ai, answer string) string {
-	result := []rune(strings.TrimSpace(answer))
-	if len(result) > resultLength {
-		result = append([]rune("..."), result[len(result)-resultLength:]...)
+	return fmt.Sprintf("Task: %s\nDone by: %s\nResult: %s", prompt, ai, Tail(answer, resultLength))
+}
+
+func Tail(text string, length int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= length {
+		return string(runes)
 	}
-	return fmt.Sprintf("Task: %s\nDone by: %s\nResult: %s", prompt, ai, string(result))
+	return "..." + string(runes[len(runes)-length:])
 }
 
 func Context(memories []core.Memory, prompt string) string {

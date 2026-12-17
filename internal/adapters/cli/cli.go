@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -47,10 +48,13 @@ func Stream(ctx context.Context, out io.Writer, name string, args ...string) err
 	return nil
 }
 
-func JSONLines(ctx context.Context, out io.Writer, input string, handle func(event []byte), name string, args ...string) error {
+func JSONLines(ctx context.Context, out io.Writer, input string, env []string, handle func(event []byte), name string, args ...string) error {
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stderr = &stderr
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)
 	}

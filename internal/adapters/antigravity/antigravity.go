@@ -28,7 +28,7 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return "", cli.SignedIn(ctx, "agy", "login", "--status")
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+func (Provider) Run(ctx context.Context, prompt, model string, _ bool, out io.Writer) (core.Usage, error) {
 	args := []string{"-p", prompt, "--mode=accept-edits"}
 	if model != "" {
 		args = append(args, "--model", model)

@@ -37,19 +37,29 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return version, cli.SignedIn(ctx, "claude", "auth", "status")
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
 	args := []string{"-p", "--permission-mode", "acceptEdits",
 		"--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
+	if commands {
+		args = append(args, "--allowedTools", "Bash")
+	}
 	r := reader{out: out}
-	err := cli.JSONLines(ctx, out, prompt, r.read, "claude", args...)
+	err := cli.JSONLines(ctx, out, prompt, nil, r.read, "claude", args...)
 	return r.usage, r.Err("claude", err)
 }
 
 type event struct {
-	Type  string `json:"type"`
+	Type    string `json:"type"`
+	Message struct {
+		Content []struct {
+			Type  string         `json:"type"`
+			Name  string         `json:"name"`
+			Input map[string]any `json:"input"`
+		} `json:"content"`
+	} `json:"message"`
 	Event struct {
 		Type  string `json:"type"`
 		Delta struct {
@@ -97,6 +107,12 @@ func (r *reader) read(line []byte) {
 	case e.Type == "stream_event" && e.Event.Type == "message_stop" && r.wrote:
 		io.WriteString(r.out, "\n")
 		r.wrote = false
+	case e.Type == "assistant":
+		for _, c := range e.Message.Content {
+			if c.Type == "tool_use" {
+				cli.Activity(r.out, c.Name, c.Input)
+			}
+		}
 	case e.Type == "rate_limit_event":
 		r.Limited, r.ResetAt = e.RateLimit.Status == "rejected", time.Unix(e.RateLimit.ResetsAt, 0)
 		r.windows = nil

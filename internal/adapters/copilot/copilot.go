@@ -29,23 +29,28 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "copilot", "version")
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
 	args := []string{"-p", prompt, "--allow-tool=write", "--output-format", "json"}
 	if model != "" {
 		args = append(args, "--model="+model)
 	}
+	if commands {
+		args = append(args, "--allow-tool=shell")
+	}
 	r := reader{out: out}
-	err := cli.JSONLines(ctx, out, "", r.read, "copilot", args...)
+	err := cli.JSONLines(ctx, out, "", nil, r.read, "copilot", args...)
 	return r.usage, r.Err("copilot", err)
 }
 
 type event struct {
 	Type string `json:"type"`
 	Data struct {
-		DeltaContent string `json:"deltaContent"`
-		Content      string `json:"content"`
-		Message      string `json:"message"`
-		OutputTokens int    `json:"outputTokens"`
+		DeltaContent string         `json:"deltaContent"`
+		ToolName     string         `json:"toolName"`
+		Arguments    map[string]any `json:"arguments"`
+		Content      string         `json:"content"`
+		Message      string         `json:"message"`
+		OutputTokens int            `json:"outputTokens"`
 	} `json:"data"`
 	Usage struct {
 		PremiumRequests int `json:"premiumRequests"`
@@ -71,6 +76,8 @@ func (r *reader) read(line []byte) {
 			io.WriteString(r.out, "\n")
 		}
 		r.usage.OutputTokens += e.Data.OutputTokens
+	case "tool.execution_start":
+		cli.Activity(r.out, e.Data.ToolName, e.Data.Arguments)
 	case "session.error":
 		r.Failure = e.Data.Message
 	case "result":

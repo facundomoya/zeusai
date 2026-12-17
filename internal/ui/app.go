@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,8 +20,8 @@ import (
 )
 
 type Tasks interface {
-	Plan(prompt string) engine.Plan
-	Run(ctx context.Context, plan engine.Plan, choice router.Option, out io.Writer) (core.Usage, error)
+	Choice(task core.TaskType) (router.Option, bool)
+	Run(ctx context.Context, job *engine.Job, task core.TaskType, out io.Writer) (core.Usage, error)
 	Usage(ctx context.Context) (engine.Report, error)
 	Remember(ctx context.Context, note string) error
 	Memories(ctx context.Context) ([]core.Memory, error)
@@ -48,8 +49,9 @@ func RunApp(ctx context.Context, info AppInfo) (quit bool, err error) {
 }
 
 type (
-	chunkMsg string
-	doneMsg  struct {
+	chunkMsg    string
+	activityMsg string
+	doneMsg     struct {
 		usage core.Usage
 		err   error
 	}
@@ -63,6 +65,8 @@ func (w msgWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (w msgWriter) Activity(text string) { w <- activityMsg(text) }
+
 type app struct {
 	ctx    context.Context
 	info   AppInfo
@@ -71,15 +75,15 @@ type app struct {
 	log    strings.Builder
 
 	width, height int
-	plan          engine.Plan
-	choices       []router.Option
-	cursor        int
-	pickNext      bool
+	job           *engine.Job
+	task          core.TaskType
+	approving     bool
 	forgetAsked   bool
 	running       bool
 	started       time.Time
 	quit          bool
-	gotOutput     bool
+	activity      string
+	results       map[core.TaskType]stepResult
 	frame         int
 	cancel        context.CancelFunc
 	msgs          chan tea.Msg
@@ -115,28 +119,24 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.quit = true
 			return a, tea.Quit
 		case tea.KeyEsc:
-			if !a.running && len(a.choices) == 0 {
+			switch {
+			case a.running:
+				a.cancel()
+			case a.approving:
+				a.approving, a.job = false, nil
+				a.log.WriteString(muted.Render("Plan cancelled.") + "\n")
+				a.refresh()
+			default:
 				return a, tea.Quit
 			}
-			if a.running {
-				a.cancel()
-			}
-			a.choices = nil
-			a.refresh()
 			return a, nil
 		case tea.KeyEnter:
-			if len(a.choices) > 0 {
-				return a, a.run(a.choices[a.cursor])
-			}
 			return a, a.submit()
-		case tea.KeyUp, tea.KeyDown:
-			if len(a.choices) > 0 {
-				a.move(msg.Type)
-			} else if msg.Type == tea.KeyUp {
-				a.output.ScrollUp(1)
-			} else {
-				a.output.ScrollDown(1)
-			}
+		case tea.KeyUp:
+			a.output.ScrollUp(1)
+			return a, nil
+		case tea.KeyDown:
+			a.output.ScrollDown(1)
 			return a, nil
 		case tea.KeyPgUp, tea.KeyPgDown:
 			var cmd tea.Cmd
@@ -148,8 +148,11 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.output, cmd = a.output.Update(msg)
 		return a, cmd
 	case chunkMsg:
-		a.gotOutput = true
 		a.log.WriteString(string(msg))
+		a.refresh()
+		return a, wait(a.msgs)
+	case activityMsg:
+		a.activity = string(msg)
 		a.refresh()
 		return a, wait(a.msgs)
 	case doneMsg:
@@ -159,10 +162,11 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.log.WriteString("\n" + Error(msg.err.Error()))
 		}
 		a.log.WriteString("\n" + muted.Render(usageLine(time.Since(a.started), msg.usage)) + "\n")
+		cmd := a.next(msg.err)
 		a.refresh()
-		return a, nil
+		return a, cmd
 	case tickMsg:
-		if !a.running || a.gotOutput {
+		if !a.running {
 			return a, nil
 		}
 		a.frame++
@@ -176,13 +180,17 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *app) submit() tea.Cmd {
 	prompt := strings.TrimSpace(a.input.Value())
-	if prompt == "" || a.running || a.info.Tasks == nil {
+	if a.running || a.info.Tasks == nil || (prompt == "" && !a.approving) {
 		return nil
 	}
 	a.input.SetValue("")
 	a.output.GotoBottom()
-	a.log.WriteString("\n> " + prompt + "\n")
 	defer a.refresh()
+	if prompt == "" {
+		a.approving = false
+		return a.step(engine.BuildSteps[0])
+	}
+	a.log.WriteString("\n> " + prompt + "\n")
 
 	forgetAsked := a.forgetAsked
 	a.forgetAsked = false
@@ -190,26 +198,43 @@ func (a *app) submit() tea.Cmd {
 		a.log.WriteString(a.command(prompt, forgetAsked))
 		return nil
 	}
-	a.plan = a.info.Tasks.Plan(prompt)
-	if len(a.plan.Options) == 0 {
-		a.log.WriteString(Error("No AI that is on can run this task.") + "\n")
-		return nil
+	if a.approving {
+		a.approving = false
+		a.job.Feedback = prompt
+	} else {
+		a.job, a.results = engine.NewJob(prompt), map[core.TaskType]stepResult{}
 	}
-	if a.pickNext {
-		a.pickNext = false
-		a.choices, a.cursor = a.plan.Options, 0
-		return nil
+	return a.step(core.TaskArchitecture)
+}
+
+func (a *app) next(err error) tea.Cmd {
+	a.results[a.task] = stepResult{took: time.Since(a.started), failed: err != nil}
+	switch {
+	case a.task == core.TaskArchitecture && a.job.Answered && err == nil:
+		a.job = nil
+	case err != nil:
+		a.finish()
+	case a.task == core.TaskArchitecture:
+		a.approving = true
+		a.log.WriteString("\n" + accent.Render("Press Enter to build this plan, type what to change in it, or press Esc to cancel.") + "\n")
+	default:
+		if i := slices.Index(engine.BuildSteps, a.task); i+1 < len(engine.BuildSteps) {
+			return a.step(engine.BuildSteps[i+1])
+		}
+		a.finish()
 	}
-	return a.run(a.plan.Options[0])
+	return nil
+}
+
+func (a *app) finish() {
+	a.log.WriteString("\n" + a.progress())
+	a.job = nil
 }
 
 func (a *app) command(prompt string, forgetAsked bool) string {
 	name, arg, _ := strings.Cut(prompt, " ")
 	arg = strings.TrimSpace(arg)
 	switch {
-	case name == "/model":
-		a.pickNext = true
-		return muted.Render("Type the task; then you choose which AI does it.") + "\n"
 	case name == "/usage":
 		r, err := a.info.Tasks.Usage(a.ctx)
 		if err != nil {
@@ -236,31 +261,28 @@ func (a *app) command(prompt string, forgetAsked bool) string {
 		a.forgetAsked = true
 		return accent.Render("This deletes everything Zeus remembers about "+filepath.Base(a.info.Folder)+". Type /forget again to confirm.") + "\n"
 	}
-	return Error("Unknown command. Use /model, /usage, /memory, /remember <note> or /forget, or press Esc to go back to init and config.") + "\n"
+	return Error("Unknown command. Use /usage, /memory, /remember <note> or /forget, or press Esc to go back to init and config.") + "\n"
 }
 
-func (a *app) move(key tea.KeyType) {
-	if key == tea.KeyUp {
-		a.cursor = max(a.cursor-1, 0)
-	} else {
-		a.cursor = min(a.cursor+1, len(a.choices)-1)
+func (a *app) step(task core.TaskType) tea.Cmd {
+	choice, ok := a.info.Tasks.Choice(task)
+	if !ok {
+		a.log.WriteString(Error("No AI that is on can do the "+string(task)+" step. Choose one in config.") + "\n")
+		a.job = nil
+		return nil
 	}
-	a.refresh()
-}
-
-func (a *app) run(choice router.Option) tea.Cmd {
-	a.choices = nil
-	a.running, a.gotOutput, a.frame, a.started = true, false, 0, time.Now()
-	fmt.Fprintf(&a.log, "\n%s\n\n", accent.Render(strings.TrimSpace(AnswerHeader(choice.Provider.Name(), choice.Model.Name, a.plan.TaskType))))
+	a.task = task
+	a.running, a.activity, a.frame, a.started = true, "Thinking", 0, time.Now()
+	fmt.Fprintf(&a.log, "\n%s\n\n", accent.Render(strings.TrimSpace(AnswerHeader(choice.Provider.Name(), choice.Model.Name, task))))
 	a.refresh()
 
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.cancel = cancel
 	a.msgs = make(chan tea.Msg)
-	go func(plan engine.Plan, out chan<- tea.Msg) {
-		usage, err := a.info.Tasks.Run(ctx, plan, choice, msgWriter(out))
+	go func(job *engine.Job, out chan<- tea.Msg) {
+		usage, err := a.info.Tasks.Run(ctx, job, task, msgWriter(out))
 		out <- doneMsg{usage, err}
-	}(a.plan, a.msgs)
+	}(a.job, a.msgs)
 	return tea.Batch(wait(a.msgs), tick())
 }
 
@@ -286,27 +308,14 @@ func (a *app) layout() {
 
 func (a *app) refresh() {
 	atBottom := a.output.AtBottom()
-	content := a.log.String()
-	if a.running && !a.gotOutput {
-		content += accent.Render("ZEUS " + loadingBar(a.frame))
-	}
-	if len(a.choices) > 0 {
-		content += a.picker()
+	content := pretty(a.log.String(), a.output.Width-4)
+	if a.job != nil {
+		content = strings.TrimRight(content, "\n") + "\n\n" + a.progress()
 	}
 	a.output.SetContent(lipgloss.NewStyle().Width(a.output.Width).Padding(0, 1).Render(content))
 	if atBottom {
 		a.output.GotoBottom()
 	}
-}
-
-func (a *app) picker() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "\n%s %s%s\n\n", muted.Render("Task type:"), words(string(a.plan.TaskType)), muted.Render(". Choose the AI:"))
-	for i, c := range a.choices {
-		b.WriteString(cursorLine(i == a.cursor, fmt.Sprintf("%-16s %s", c.Provider.Name(), c.Model.Name)) + "\n")
-	}
-	b.WriteString("\n" + keyHelp("Up/Down", "choose", "Enter", "run", "Esc", "cancel") + "\n")
-	return b.String()
 }
 
 func (a *app) header() string {
@@ -347,8 +356,8 @@ func (a *app) View() string {
 func welcome(folder string) string {
 	var b strings.Builder
 	b.WriteString("Type what you want done in " + filepath.Base(folder) + " and press Enter.\n")
-	b.WriteString(muted.Render("Commands: ") + "/model" + muted.Render(" pick the AI for the next task · ") + "/usage" + muted.Render(" what you used · ") + "/memory" + muted.Render(" what Zeus remembers") + "\n")
-	b.WriteString(muted.Render("Each kind of task goes to the AI chosen for it in config. Zeus remembers what was done here and tells the next AI.") + "\n")
+	b.WriteString(muted.Render("Commands: ") + "/usage" + muted.Render(" what you used · ") + "/memory" + muted.Render(" what Zeus remembers") + "\n")
+	b.WriteString(muted.Render("Each request goes step by step: one AI plans it, you approve the plan, and the AIs chosen in config build it, test it and explain it.") + "\n")
 	return b.String()
 }
 

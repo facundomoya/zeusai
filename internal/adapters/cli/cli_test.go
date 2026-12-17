@@ -60,7 +60,7 @@ func TestStream(t *testing.T) {
 func TestJSONLines(t *testing.T) {
 	var out strings.Builder
 	var events []string
-	err := JSONLines(context.Background(), &out, "", func(e []byte) { events = append(events, string(e)) },
+	err := JSONLines(context.Background(), &out, "", nil, func(e []byte) { events = append(events, string(e)) },
 		"go", "env", "-json", "GOOS")
 
 	if err != nil {
@@ -74,7 +74,7 @@ func TestJSONLines(t *testing.T) {
 func TestJSONLinesSendsTheInput(t *testing.T) {
 	var events []string
 	input := "first line\nsecond \"line\" & more"
-	err := JSONLines(context.Background(), io.Discard, input, func(e []byte) { events = append(events, string(e)) },
+	err := JSONLines(context.Background(), io.Discard, input, nil, func(e []byte) { events = append(events, string(e)) },
 		"go", "run", "testdata/echo.go")
 	if err != nil {
 		t.Fatal(err)
@@ -82,5 +82,17 @@ func TestJSONLinesSendsTheInput(t *testing.T) {
 	want, _ := json.Marshal(input)
 	if len(events) != 1 || events[0] != string(want) {
 		t.Errorf("events = %q, want the whole input back", events)
+	}
+}
+
+func TestJSONLinesAddsTheEnvironment(t *testing.T) {
+	var events []string
+	err := JSONLines(context.Background(), io.Discard, "", []string{"ZEUS_TEST_VALUE=on"}, func(e []byte) { events = append(events, string(e)) },
+		"go", "run", "testdata/env.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0] != `"on"` {
+		t.Errorf("events = %q, want the added variable", events)
 	}
 }

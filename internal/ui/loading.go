@@ -8,19 +8,27 @@ import (
 	"zeusai/internal/core"
 )
 
-const loadingWidth = 7
+var spinnerFrames = []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 
-func loadingBar(frame int) string {
-	steps := loadingWidth - 3
-	pos := frame % (2 * steps)
-	if pos > steps {
-		pos = 2*steps - pos
+func spinner(frame int) string { return string(spinnerFrames[frame%len(spinnerFrames)]) }
+
+func elapsed(d time.Duration) string {
+	d = d.Round(time.Second)
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
 	}
-	return strings.Repeat("▱", pos) + "▰▰▰" + strings.Repeat("▱", steps-pos)
+	return fmt.Sprintf("%dmin %ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func stepName(task core.TaskType) string {
+	if task == core.TaskArchitecture {
+		return "plan or answer"
+	}
+	return words(string(task))
 }
 
 func AnswerHeader(provider, model string, task core.TaskType) string {
-	return fmt.Sprintf(" %s  model: %s  task: %s", provider, model, words(string(task)))
+	return fmt.Sprintf(" %s  model: %s  step: %s", provider, model, stepName(task))
 }
 
 func usageLine(took time.Duration, u core.Usage) string {

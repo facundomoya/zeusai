@@ -95,8 +95,11 @@ func (f fakeAI) DefaultAccess() core.Access { return core.AccessUnknown }
 func (f fakeAI) Detect(context.Context) (string, error) {
 	return "", nil
 }
-func (f fakeAI) Run(_ context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
+func (f fakeAI) Run(_ context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
 	*f.ran = append(*f.ran, f.id+"/"+model)
+	if commands {
+		*f.ran = append(*f.ran, "commands")
+	}
 	if f.prompts != nil {
 		*f.prompts = append(*f.prompts, prompt)
 	}
@@ -114,36 +117,93 @@ func newEngine(memory *fakeMemory, states *fakeStates, candidates ...router.Cand
 	return New(memory, states, "C:/project", candidates, nil)
 }
 
-func run(e *Engine, prompt string) (string, error) {
-	plan := e.Plan(prompt)
+func run(e *Engine, request string) (string, error) {
 	var out strings.Builder
-	_, err := e.Run(context.Background(), plan, plan.Options[0], &out)
+	_, err := e.Run(context.Background(), NewJob(request), core.TaskArchitecture, &out)
 	return out.String(), err
 }
 
-func TestPlanRanksForTheTaskType(t *testing.T) {
-	var ran []string
-	ai := fakeAI{id: "a", ran: &ran}
-	plan := newEngine(&fakeMemory{}, &fakeStates{}, candidate(ai, "weak", 2), candidate(ai, "strong", 5)).Plan("fix the bug in the login")
-
-	if plan.TaskType != core.TaskDebug || plan.Options[0].Model.ID != "strong" {
-		t.Errorf("plan = %s with %s first; want debug with strong first", plan.TaskType, plan.Options[0].Model.ID)
-	}
-}
-
-func TestPlanPutsTheChosenAIFirst(t *testing.T) {
+func TestChoiceUsesConfigThenRank(t *testing.T) {
 	var ran []string
 	ai := fakeAI{id: "a", ran: &ran}
 	e := New(&fakeMemory{}, &fakeStates{}, "C:/project",
 		[]router.Candidate{candidate(ai, "weak", 2), candidate(ai, "mid", 3), candidate(ai, "strong", 5)},
-		map[core.TaskType]core.Assignment{core.TaskDebug: {Provider: "a", Model: "weak"}})
+		map[core.TaskType]core.Assignment{core.TaskImplement: {Provider: "a", Model: "weak"}})
 
-	var got []string
-	for _, o := range e.Plan("fix the bug in the login").Options {
-		got = append(got, o.Model.ID)
+	if c, _ := e.Choice(core.TaskImplement); c.Model.ID != "weak" {
+		t.Errorf("implement uses %s, want the one chosen in config", c.Model.ID)
 	}
-	if strings.Join(got, " ") != "weak strong mid" {
-		t.Errorf("options = %v, want the chosen one first and the rest by rank", got)
+	if c, _ := e.Choice(core.TaskTests); c.Model.ID != "strong" {
+		t.Errorf("tests uses %s, want the best ranked", c.Model.ID)
+	}
+	if _, ok := newEngine(&fakeMemory{}, &fakeStates{}).Choice(core.TaskTests); ok {
+		t.Error("with no AI on there is no choice")
+	}
+}
+
+func TestJobGoesStepByStep(t *testing.T) {
+	var ran, prompts []string
+	ais := map[core.TaskType]fakeAI{
+		core.TaskArchitecture: {id: "planner", answer: "1. Add index.html\nZEUS PLAN", ran: &ran, prompts: &prompts},
+		core.TaskImplement:    {id: "coder", answer: "Created index.html", ran: &ran, prompts: &prompts},
+		core.TaskTests:        {id: "tester", answer: "Checked the page, all good", ran: &ran, prompts: &prompts},
+		core.TaskExplain:      {id: "explainer", answer: "Hice una página.", ran: &ran, prompts: &prompts},
+	}
+	var candidates []router.Candidate
+	tasks := map[core.TaskType]core.Assignment{}
+	for task, ai := range ais {
+		candidates = append(candidates, candidate(ai, "m", 3))
+		tasks[task] = core.Assignment{Provider: ai.id, Model: "m"}
+	}
+	memory := &fakeMemory{}
+	e := New(memory, &fakeStates{}, "C:/project", candidates, tasks)
+	job := NewJob("make a page")
+	ctx := context.Background()
+
+	if _, err := e.Run(ctx, job, core.TaskArchitecture, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if job.Answered || job.Plan != "1. Add index.html" {
+		t.Fatalf("job = %+v, want a plan waiting for approval", job)
+	}
+	for _, task := range BuildSteps {
+		if _, err := e.Run(ctx, job, task, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if strings.Join(ran, " ") != "planner/m coder/m tester/m commands explainer/m" {
+		t.Errorf("ran %v, want each step done by its own AI, and commands allowed only for tests", ran)
+	}
+	for i, want := range []string{"The approved plan:\n1. Add index.html", "What the implementation step reported:\nCreated index.html", "What the testing step reported:\nChecked the page, all good"} {
+		if !strings.Contains(prompts[i+1], want) {
+			t.Errorf("step %d prompt is missing %q:\n%s", i+2, want, prompts[i+1])
+		}
+	}
+	if !strings.Contains(prompts[0], "do not change any files") || strings.Contains(prompts[0], "The approved plan") {
+		t.Errorf("the planning prompt must ask for a plan only:\n%s", prompts[0])
+	}
+	if len(memory.events) != 4 || memory.events[1].TaskType != "implement" || memory.events[1].Prompt != "make a page" {
+		t.Errorf("events = %+v, want one per step with the user's request", memory.events)
+	}
+	if len(memory.memories) != 1 || !strings.Contains(memory.memories[0].Content, "Result: Hice una página.") || memory.memories[0].EventID != 4 {
+		t.Errorf("memories = %+v, want only the final explanation remembered", memory.memories)
+	}
+}
+
+func TestFeedbackRevisesThePlan(t *testing.T) {
+	var ran, prompts []string
+	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(fakeAI{id: "a", answer: "Plan B\nZEUS PLAN", ran: &ran, prompts: &prompts}, "m", 3))
+	job := NewJob("make a page")
+	job.Plan, job.Feedback = "Plan A", "use blue"
+
+	e.Run(context.Background(), job, core.TaskArchitecture, io.Discard)
+
+	if !strings.Contains(prompts[0], "Your previous plan:\nPlan A\n\nThe user asked for these changes to it:\nuse blue") {
+		t.Errorf("prompt = %q, want the old plan and the changes", prompts[0])
+	}
+	if job.Plan != "Plan B" || job.Feedback != "" {
+		t.Errorf("job = %+v, want the new plan and no pending changes", job)
 	}
 }
 
@@ -165,16 +225,15 @@ func TestRunRecordsEveryOutcome(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var ran []string
 			memory := &fakeMemory{}
-			e := newEngine(memory, &fakeStates{}, candidate(fakeAI{id: "a", err: tt.err, ran: &ran}, "sonnet", 4))
-			plan := e.Plan("fix the bug")
+			e := newEngine(memory, &fakeStates{}, candidate(fakeAI{id: "a", answer: "done", err: tt.err, ran: &ran}, "sonnet", 4))
 
-			usage, err := e.Run(tt.ctx, plan, plan.Options[0], io.Discard)
+			usage, err := e.Run(tt.ctx, NewJob("fix the bug"), core.TaskArchitecture, io.Discard)
 
 			if !errors.Is(err, tt.err) || len(memory.events) != 1 {
 				t.Fatalf("err = %v with %d events, want %v with 1", err, len(memory.events), tt.err)
 			}
 			e0 := memory.events[0]
-			if e0.Outcome != tt.want || e0.ProjectID != 7 || e0.Provider != "a" || e0.Model != "sonnet" || e0.TaskType != "debug" || !reflect.DeepEqual(e0.Usage, usage) {
+			if e0.Outcome != tt.want || e0.ProjectID != 7 || e0.Provider != "a" || e0.Model != "sonnet" || e0.TaskType != "architecture" || !reflect.DeepEqual(e0.Usage, usage) {
 				t.Errorf("event = %+v", e0)
 			}
 		})
@@ -269,25 +328,22 @@ func TestMemoryCarriesWorkToTheNextAI(t *testing.T) {
 	var ran, prompts []string
 	memory := &fakeMemory{}
 	e := newEngine(memory, &fakeStates{},
-		candidate(fakeAI{id: "a", answer: "Added login in auth.go", ran: &ran, prompts: &prompts}, "m", 3))
+		candidate(fakeAI{id: "a", answer: "The login lives in auth.go", ran: &ran, prompts: &prompts}, "m", 3))
 	if err := e.Remember(context.Background(), "Use tabs."); err != nil {
 		t.Fatal(err)
 	}
 
-	run(e, "add login")
-	run(e, "fix login bug")
+	run(e, "where is the login")
+	run(e, "how does the login work")
 
-	if prompts[0] != "Context from Zeus about earlier work in this project, possibly done by other AIs:\n\n[Note from the user]\nUse tabs.\n\nThe task:\nadd login" {
-		t.Errorf("first prompt = %q, want only the note before the task", prompts[0])
+	if !strings.HasPrefix(prompts[0], "Context from Zeus about earlier work in this project, possibly done by other AIs:\n\n[Note from the user]\nUse tabs.\n\nThe task:\n") || !strings.HasSuffix(prompts[0], "The request:\nwhere is the login") {
+		t.Errorf("first prompt = %q, want the note before the planning step", prompts[0])
 	}
-	if !strings.Contains(prompts[1], "[Earlier task]\nTask: add login\nDone by: AI a, model m\nResult: Added login in auth.go") || !strings.HasSuffix(prompts[1], "fix login bug") {
-		t.Errorf("second prompt = %q, want the earlier task before the new one", prompts[1])
-	}
-	if memory.events[1].Prompt != "fix login bug" {
-		t.Errorf("recorded prompt = %q, want what the user typed", memory.events[1].Prompt)
+	if !strings.Contains(prompts[1], "[Earlier task]\nTask: where is the login\nDone by: AI a, model m\nResult: The login lives in auth.go") {
+		t.Errorf("second prompt = %q, want the earlier answer before the new request", prompts[1])
 	}
 	if len(memory.memories) != 3 || memory.memories[1].EventID != 1 {
-		t.Errorf("memories = %+v, want the note and one summary per task, linked to its event", memory.memories)
+		t.Errorf("memories = %+v, want the note and each answered question, linked to its event", memory.memories)
 	}
 }
 
@@ -315,5 +371,18 @@ func TestMemoriesAndForget(t *testing.T) {
 	}
 	if err := e.Forget(ctx); err != nil || len(memory.memories) != 0 {
 		t.Errorf("forget left %d, err %v", len(memory.memories), err)
+	}
+}
+
+func TestSilentAIIsFollowedByTheNext(t *testing.T) {
+	var ran []string
+	e := newEngine(&fakeMemory{}, &fakeStates{},
+		candidate(fakeAI{id: "a", answer: "  \n", ran: &ran}, "best", 5),
+		candidate(fakeAI{id: "b", answer: "done", ran: &ran}, "next", 4))
+
+	out, err := run(e, "make a page")
+
+	if err != nil || len(ran) != 2 || !strings.Contains(out, "AI a could not answer: it finished without saying anything") {
+		t.Errorf("ran %v, out %q, err %v; want the next AI to take over", ran, out, err)
 	}
 }

@@ -31,15 +31,10 @@ var (
 	accessOrder = []core.Access{core.AccessSubscription, core.AccessFree, core.AccessPayPerUse, core.AccessUnknown}
 
 	taskHelp = map[core.TaskType]string{
-		core.TaskArchitecture: "planning how a program or a big part of it is built",
-		core.TaskDebug:        "finding and fixing errors",
-		core.TaskRefactor:     "cleaning up or reorganizing code without changing what it does",
-		core.TaskFeature:      "adding something new",
-		core.TaskTests:        "writing or fixing tests",
-		core.TaskDocs:         "writing documentation, such as a README",
-		core.TaskCommit:       "writing commit messages",
-		core.TaskExplain:      "explaining code or how something works",
-		core.TaskSmall:        "short questions and quick changes",
+		core.TaskArchitecture: "the first step of every request: answers your questions, or plans the change before any code is written",
+		core.TaskImplement:    "writes the code, following the plan you approved",
+		core.TaskTests:        "adds and runs tests for what was built, and fixes what fails",
+		core.TaskExplain:      "tells you briefly what was done and how to try it",
 	}
 )
 
@@ -265,18 +260,18 @@ func (m setupModel) View() string {
 	}
 
 	if len(m.tasks) > 0 {
-		b.WriteString("\n " + accent.Render("Who does each task") + "\n")
+		b.WriteString("\n " + accent.Render("Who does each step") + "\n")
 		for i, t := range m.tasks {
 			who := red.Render("no AI on")
 			if t.Current >= 0 {
 				c := t.Choices[t.Current]
 				who = fmt.Sprintf("%-30s %s", c.Model, accessLabel(m.access(c.ProviderID)))
 			}
-			line(len(m.ready)+i, fmt.Sprintf("%-16s %s", words(string(t.Type)), who))
+			line(len(m.ready)+i, fmt.Sprintf("%-16s %s", stepName(t.Type), who))
 		}
 	}
 	if t := m.cursor - len(m.ready); t >= 0 && t < len(m.tasks) {
-		b.WriteString("   " + muted.Render(words(string(m.tasks[t].Type))+": "+taskHelp[m.tasks[t].Type]) + "\n")
+		b.WriteString("   " + muted.Render(stepName(m.tasks[t].Type)+": "+taskHelp[m.tasks[t].Type]) + "\n")
 	}
 	b.WriteString("\n")
 	line(m.saveLine(), "Save")
