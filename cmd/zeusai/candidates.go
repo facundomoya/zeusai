@@ -8,9 +8,6 @@ import (
 	"zeusai/internal/router"
 )
 
-// candidates returns a candidate for each catalog model of every ready
-// provider that can run prompts and that on accepts.
-// results and providers are in the same order, as the detector returns them.
 func candidates(providers []ports.Provider, results []detector.Result, models []catalog.Model, on func(id string) bool) []router.Candidate {
 	var list []router.Candidate
 	for i, p := range providers {
@@ -27,8 +24,6 @@ func candidates(providers []ports.Provider, results []detector.Result, models []
 	return list
 }
 
-// allModels returns the catalog, with the models each provider listed in
-// place of its rating template.
 func allModels(providers []ports.Provider, results []detector.Result) ([]catalog.Model, error) {
 	models, err := catalog.Models()
 	if err != nil {

@@ -22,13 +22,11 @@ func TestClassify(t *testing.T) {
 		{"arreglame los errores del login", core.TaskDebug},
 		{"agregame un boton de salir en la pantalla principal", core.TaskFeature},
 		{"how does the router work in this project", core.TaskExplain},
-		{"write a sql query for monthly sales", core.TaskSQL},
-		{"analiza el csv de ventas", core.TaskDataAnalysis},
 		{"add a dark mode to the settings screen", core.TaskFeature},
 		{"rename the variable to count", core.TaskRefactor},
 		{"update the version number", core.TaskSmall},
 		{"the settings screen should remember the last tab the user opened", core.TaskFeature},
-		{"address the reviewer's notes on the settings page please", core.TaskFeature}, // "add" must not match "address"
+		{"address the reviewer's notes on the settings page please", core.TaskFeature},
 	}
 	for _, tt := range tests {
 		if got := Classify(tt.prompt); got != tt.want {

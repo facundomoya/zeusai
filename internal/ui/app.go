@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,28 +18,27 @@ import (
 	"zeusai/internal/router"
 )
 
-// Tasks plans and runs tasks; the engine does it.
 type Tasks interface {
 	Plan(prompt string) engine.Plan
 	Run(ctx context.Context, plan engine.Plan, choice router.Option, out io.Writer) (core.Usage, error)
+	Usage(ctx context.Context) (engine.Report, error)
+	Remember(ctx context.Context, note string) error
+	Memories(ctx context.Context) ([]core.Memory, error)
+	Forget(ctx context.Context) error
 }
 
-// AppInfo is what the main screen shows.
 type AppInfo struct {
 	Version   string
-	Folder    string // where tasks run
+	Folder    string
 	Providers []ProviderRow
-	Tasks     Tasks // nil when no AI is ready
+	Tasks     Tasks
 }
 
-// ProviderRow is one provider in the providers panel.
 type ProviderRow struct {
-	Name, Website string
-	State         core.ProviderState
+	ID, Name, Website string
+	State             core.ProviderState
 }
 
-// RunApp shows Zeus's full-screen main screen until the user leaves it.
-// quit is true when the user quit Zeus, and false when they went back to the start screen.
 func RunApp(ctx context.Context, info AppInfo) (quit bool, err error) {
 	final, err := tea.NewProgram(newApp(ctx, info), tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	if err != nil {
@@ -47,7 +47,6 @@ func RunApp(ctx context.Context, info AppInfo) (quit bool, err error) {
 	return final.(*app).quit, nil
 }
 
-// Messages the running task sends to the screen.
 type (
 	chunkMsg string
 	doneMsg  struct {
@@ -57,7 +56,6 @@ type (
 	tickMsg struct{}
 )
 
-// msgWriter turns the AI's output into messages for the screen.
 type msgWriter chan<- tea.Msg
 
 func (w msgWriter) Write(p []byte) (int, error) {
@@ -70,16 +68,17 @@ type app struct {
 	info   AppInfo
 	input  textinput.Model
 	output viewport.Model
-	log    strings.Builder // everything shown in the answers area
+	log    strings.Builder
 
 	width, height int
-	plan          engine.Plan     // the task being chosen or run
-	choices       []router.Option // what the user picks from; empty when not picking
+	plan          engine.Plan
+	choices       []router.Option
 	cursor        int
-	pickNext      bool // after /model: the user chooses the AI for the next task
+	pickNext      bool
+	forgetAsked   bool
 	running       bool
-	started       time.Time // when the running task started
-	quit          bool      // Ctrl+C quits Zeus; Esc only leaves this screen
+	started       time.Time
+	quit          bool
 	gotOutput     bool
 	frame         int
 	cancel        context.CancelFunc
@@ -117,7 +116,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, tea.Quit
 		case tea.KeyEsc:
 			if !a.running && len(a.choices) == 0 {
-				return a, tea.Quit // back to the start screen
+				return a, tea.Quit
 			}
 			if a.running {
 				a.cancel()
@@ -146,7 +145,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.MouseMsg:
 		var cmd tea.Cmd
-		a.output, cmd = a.output.Update(msg) // the wheel scrolls the answers
+		a.output, cmd = a.output.Update(msg)
 		return a, cmd
 	case chunkMsg:
 		a.gotOutput = true
@@ -175,25 +174,20 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, cmd
 }
 
-// submit runs the typed task with the AI chosen in config for its kind,
-// or lets the user choose the AI after /model.
 func (a *app) submit() tea.Cmd {
 	prompt := strings.TrimSpace(a.input.Value())
 	if prompt == "" || a.running || a.info.Tasks == nil {
 		return nil
 	}
 	a.input.SetValue("")
-	a.output.GotoBottom() // a new task shows its answer as it arrives
+	a.output.GotoBottom()
 	a.log.WriteString("\n" + accent.Render("> "+prompt) + "\n")
 	defer a.refresh()
 
-	if prompt == "/model" {
-		a.pickNext = true
-		a.log.WriteString(muted.Render("Type the task; then you choose which AI does it.") + "\n")
-		return nil
-	}
+	forgetAsked := a.forgetAsked
+	a.forgetAsked = false
 	if strings.HasPrefix(prompt, "/") {
-		a.log.WriteString(Error("Unknown command. Use /model, or press Esc to go back to init and config.") + "\n")
+		a.log.WriteString(a.command(prompt, forgetAsked))
 		return nil
 	}
 	a.plan = a.info.Tasks.Plan(prompt)
@@ -209,6 +203,42 @@ func (a *app) submit() tea.Cmd {
 	return a.run(a.plan.Options[0])
 }
 
+func (a *app) command(prompt string, forgetAsked bool) string {
+	name, arg, _ := strings.Cut(prompt, " ")
+	arg = strings.TrimSpace(arg)
+	switch {
+	case name == "/model":
+		a.pickNext = true
+		return muted.Render("Type the task; then you choose which AI does it.") + "\n"
+	case name == "/usage":
+		r, err := a.info.Tasks.Usage(a.ctx)
+		if err != nil {
+			return Error(err.Error()) + "\n"
+		}
+		return usageReport(r, a.info.Providers, time.Now())
+	case name == "/remember" && arg != "":
+		if err := a.info.Tasks.Remember(a.ctx, arg); err != nil {
+			return Error(err.Error()) + "\n"
+		}
+		return green.Render("Remembered. Every AI will get this note with its tasks in this project.") + "\n"
+	case name == "/memory":
+		list, err := a.info.Tasks.Memories(a.ctx)
+		if err != nil {
+			return Error(err.Error()) + "\n"
+		}
+		return memoryList(filepath.Base(a.info.Folder), list)
+	case name == "/forget" && forgetAsked:
+		if err := a.info.Tasks.Forget(a.ctx); err != nil {
+			return Error(err.Error()) + "\n"
+		}
+		return green.Render("Zeus forgot everything about "+filepath.Base(a.info.Folder)+".") + "\n"
+	case name == "/forget":
+		a.forgetAsked = true
+		return accent.Render("This deletes everything Zeus remembers about "+filepath.Base(a.info.Folder)+". Type /forget again to confirm.") + "\n"
+	}
+	return Error("Unknown command. Use /model, /usage, /memory, /remember <note> or /forget, or press Esc to go back to init and config.") + "\n"
+}
+
 func (a *app) move(key tea.KeyType) {
 	if key == tea.KeyUp {
 		a.cursor = max(a.cursor-1, 0)
@@ -218,7 +248,6 @@ func (a *app) move(key tea.KeyType) {
 	a.refresh()
 }
 
-// run runs the chosen option in the background; its output arrives as messages.
 func (a *app) run(choice router.Option) tea.Cmd {
 	a.choices = nil
 	a.running, a.gotOutput, a.frame, a.started = true, false, 0, time.Now()
@@ -243,12 +272,11 @@ func tick() tea.Cmd {
 	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
-// layout gives the answers area whatever height the other parts leave.
 func (a *app) layout() {
-	inner := a.width - 4 // border and padding
+	inner := a.width - 4
 	a.input.Width = inner - 2
 	a.output.Width = a.width - 2
-	used := lipgloss.Height(a.header()) + 3 + 1 // input box and footer
+	used := lipgloss.Height(a.header()) + 3 + 1
 	if p := a.providers(); p != "" {
 		used += lipgloss.Height(p)
 	}
@@ -256,8 +284,6 @@ func (a *app) layout() {
 	a.refresh()
 }
 
-// refresh redraws the answers area. It follows new output only while the user
-// is at the end, so scrolling up to read stays where it is.
 func (a *app) refresh() {
 	atBottom := a.output.AtBottom()
 	content := a.log.String()
@@ -273,7 +299,6 @@ func (a *app) refresh() {
 	}
 }
 
-// picker lists the options for the task; the cursor marks the one Enter runs.
 func (a *app) picker() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n%s %s%s\n\n", muted.Render("Task type:"), words(string(a.plan.TaskType)), muted.Render(". Choose the AI:"))
@@ -284,18 +309,17 @@ func (a *app) picker() string {
 	return b.String()
 }
 
-// header shows the logo with the version under it, centered.
 func (a *app) header() string {
 	info := muted.Render("AI task router  ") + a.info.Version
-	content := lipgloss.JoinVertical(lipgloss.Center, accent.Render(strings.Trim(Logo, "\n")), "", info)
+	project := muted.Render("project ") + accent.Render(filepath.Base(a.info.Folder)) + muted.Render("  "+a.info.Folder)
+	content := lipgloss.JoinVertical(lipgloss.Center, accent.Render(strings.Trim(Logo, "\n")), "", info, project)
 	return box.Width(a.width - 2).Align(lipgloss.Center).Render(content)
 }
 
-// providers lists the AIs Zeus can use right now.
 func (a *app) providers() string {
 	var lines []string
 	for _, p := range a.info.Providers {
-		if p.State.Status == core.StatusReady {
+		if p.State.Status == core.StatusReady || p.State.Status == core.StatusLimitReached {
 			lines = append(lines, ProviderLine(p.Name, p.State))
 		}
 	}
@@ -316,23 +340,20 @@ func (a *app) View() string {
 	parts = append(parts,
 		a.output.View(),
 		box.Width(a.width-2).Render(a.input.View()),
-		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "scroll", "/model", "choose the AI for the next task", "Ctrl+C", "quit"))
+		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "scroll", "/model", "choose the AI for the next task", "/usage", "what you used", "/memory", "what Zeus remembers", "Ctrl+C", "quit"))
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
-// welcome tells the user what to do on the main screen.
 func welcome(folder string) string {
 	var b strings.Builder
-	b.WriteString(muted.Render("Working in ") + folder + "\n\n")
-	b.WriteString("Type what you want done in this folder and press Enter. For example:\n\n")
+	b.WriteString("Type what you want done in " + accent.Render(filepath.Base(folder)) + " and press Enter. For example:\n\n")
 	for _, example := range []string{"explain this project", "fix the error in the login", "add tests for the parser"} {
 		b.WriteString("  " + accent.Render(example) + "\n")
 	}
-	b.WriteString("\n" + muted.Render("Each kind of task goes to the AI chosen for it in config.") + "\n")
+	b.WriteString("\n" + muted.Render("Each kind of task goes to the AI chosen for it in config. Zeus remembers what was done here and tells the next AI.") + "\n")
 	return b.String()
 }
 
-// noProviderGuide tells the user how to get an AI ready, without commands to type.
 func noProviderGuide(rows []ProviderRow) string {
 	var b strings.Builder
 	b.WriteString(red.Render("No AI is ready to run tasks yet.") + "\n\n")

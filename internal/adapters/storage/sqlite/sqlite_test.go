@@ -31,8 +31,8 @@ func TestOpenTwiceKeepsSchemaVersion(t *testing.T) {
 		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			t.Fatalf("read version: %v", err)
 		}
-		if version != 2 {
-			t.Errorf("open #%d: schema version = %d, want 2", i+1, version)
+		if version != 3 {
+			t.Errorf("open #%d: schema version = %d, want 3", i+1, version)
 		}
 		s.Close()
 	}
@@ -111,6 +111,7 @@ func TestSearch(t *testing.T) {
 		{"no match", "payments", 0},
 		{"empty query", "   ", 0},
 		{"stray quotes are ignored", `"login`, 1},
+		{"punctuation and short words are ignored", "fix the login? - a", 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -122,6 +123,24 @@ func TestSearch(t *testing.T) {
 				t.Errorf("Search(%q) returned %d memories, want %d", tt.query, len(got), tt.want)
 			}
 		})
+	}
+
+	notes, err := s.Memories(ctx, project, core.MemoryConvention, 10)
+	if err != nil || len(notes) != 1 || notes[0].Content != "Validate input with Zod" {
+		t.Errorf("conventions = %+v, err %v", notes, err)
+	}
+	all, err := s.Memories(ctx, project, "", 10)
+	if err != nil || len(all) != 2 || all[0].Kind != core.MemoryConvention {
+		t.Errorf("all = %+v, err %v; want both, newest first", all, err)
+	}
+	if err := s.Forget(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := s.Memories(ctx, project, "", 10)
+	found, _ := s.Search(ctx, project, "login", 10)
+	other, _ := s.Memories(ctx, otherProject, "", 10)
+	if len(left) != 0 || len(found) != 0 || len(other) != 1 {
+		t.Errorf("after forget: %d left, %d found, %d in the other project; want 0, 0, 1", len(left), len(found), len(other))
 	}
 }
 
@@ -164,5 +183,53 @@ func TestRecordUsage(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTotalsAndWindows(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	project, err := s.ProjectID(ctx, `C:\work\shop`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, e := range []core.Event{
+		{Provider: "claude", CreatedAt: now, Usage: core.Usage{InputTokens: 100, OutputTokens: 10}},
+		{Provider: "claude", CreatedAt: now, Usage: core.Usage{InputTokens: 50, OutputTokens: 5}},
+		{Provider: "copilot", CreatedAt: now, Usage: core.Usage{OutputTokens: 7, PremiumRequests: 1}},
+		{Provider: "claude", CreatedAt: now.Add(-48 * time.Hour), Usage: core.Usage{InputTokens: 999}},
+	} {
+		e.ProjectID, e.Outcome = project, core.OutcomeOK
+		if _, err := s.AddEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	totals, err := s.Totals(ctx, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []core.UsageTotal{
+		{Provider: "claude", Tasks: 2, InputTokens: 150, OutputTokens: 15},
+		{Provider: "copilot", Tasks: 1, OutputTokens: 7, PremiumRequests: 1},
+	}
+	if len(totals) != 2 || totals[0] != want[0] || totals[1] != want[1] {
+		t.Errorf("totals = %+v, want %+v", totals, want)
+	}
+
+	resetAt := now.Add(time.Hour).Truncate(time.Second)
+	if err := s.SetWindows(ctx, "claude", []core.PlanWindow{{Name: "5-hour", Used: 0.5, ResetAt: resetAt}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetWindows(ctx, "claude", []core.PlanWindow{{Name: "5-hour", Used: 0.66, ResetAt: resetAt}}); err != nil {
+		t.Fatal(err)
+	}
+	windows, err := s.Windows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(windows) != 1 || windows[0].Provider != "claude" || windows[0].Used != 0.66 || !windows[0].ResetAt.Equal(resetAt) {
+		t.Errorf("windows = %+v, want only the latest", windows)
 	}
 }

@@ -1,10 +1,13 @@
-// Package claude is the provider adapter for Claude Code (claude -p).
 package claude
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
+	"slices"
+	"time"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
@@ -16,7 +19,6 @@ var (
 	_ ports.Runner   = Provider{}
 )
 
-// Provider is the Claude Code adapter.
 type Provider struct{}
 
 func (Provider) ID() string { return "claude" }
@@ -27,8 +29,6 @@ func (Provider) Website() string { return "code.claude.com" }
 
 func (Provider) DefaultAccess() core.Access { return core.AccessSubscription }
 
-// Detect checks that claude is installed and signed in.
-// "claude auth status" exits with 0 when signed in and 1 when not.
 func (Provider) Detect(ctx context.Context) (string, error) {
 	version, err := cli.Version(ctx, "claude", "--version")
 	if err != nil {
@@ -37,20 +37,17 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return version, cli.SignedIn(ctx, "claude", "auth", "status")
 }
 
-// Run runs the prompt with "claude -p", allowed to edit files. It reads
-// Claude Code's stream of events to show the answer as it comes and to count tokens.
 func (Provider) Run(ctx context.Context, prompt, model string, out io.Writer) (core.Usage, error) {
-	args := []string{"-p", prompt, "--permission-mode", "acceptEdits",
+	args := []string{"-p", "--permission-mode", "acceptEdits",
 		"--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	var usage core.Usage
-	err := cli.JSONLines(ctx, out, func(line []byte) { usage = readEvent(line, out, usage) }, "claude", args...)
-	return usage, err
+	r := reader{out: out}
+	err := cli.JSONLines(ctx, out, prompt, r.read, "claude", args...)
+	return r.usage, r.Err("claude", err)
 }
 
-// event is the part of Claude Code's stream events that Zeus reads.
 type event struct {
 	Type  string `json:"type"`
 	Event struct {
@@ -60,8 +57,16 @@ type event struct {
 			Text string `json:"text"`
 		} `json:"delta"`
 	} `json:"event"`
+	RateLimit struct {
+		Status   string `json:"status"`
+		ResetsAt int64  `json:"resetsAt"`
+		Windows  map[string]struct {
+			Utilization float64 `json:"utilization"`
+			ResetsAt    int64   `json:"resetsAt"`
+		} `json:"unifiedWindows"`
+	} `json:"rate_limit_info"`
 	IsError bool   `json:"is_error"`
-	Result  string `json:"result"` // the whole answer, or the error message
+	Result  string `json:"result"`
 	Usage   struct {
 		Input         int `json:"input_tokens"`
 		CacheCreation int `json:"cache_creation_input_tokens"`
@@ -70,24 +75,37 @@ type event struct {
 	} `json:"usage"`
 }
 
-// readEvent writes the answer's text, or the error, to out and returns the
-// usage, which the last event, the result, reports for the whole task.
-func readEvent(line []byte, out io.Writer, usage core.Usage) core.Usage {
+var windowNames = map[string]string{"five_hour": "5-hour", "seven_day": "weekly"}
+
+type reader struct {
+	out     io.Writer
+	usage   core.Usage
+	windows []core.PlanWindow
+	cli.Outcome
+}
+
+func (r *reader) read(line []byte) {
 	var e event
 	if json.Unmarshal(line, &e) != nil {
-		return usage
+		return
 	}
 	switch {
 	case e.Type == "stream_event" && e.Event.Type == "content_block_delta" && e.Event.Delta.Type == "text_delta":
-		io.WriteString(out, e.Event.Delta.Text)
+		io.WriteString(r.out, e.Event.Delta.Text)
 	case e.Type == "stream_event" && e.Event.Type == "message_stop":
-		io.WriteString(out, "\n") // the answer can come in several messages, between tool uses
+		io.WriteString(r.out, "\n")
+	case e.Type == "rate_limit_event":
+		r.Limited, r.ResetAt = e.RateLimit.Status == "rejected", time.Unix(e.RateLimit.ResetsAt, 0)
+		r.windows = nil
+		for _, name := range slices.Sorted(maps.Keys(e.RateLimit.Windows)) {
+			w := e.RateLimit.Windows[name]
+			r.windows = append(r.windows, core.PlanWindow{Provider: "claude", Name: cmp.Or(windowNames[name], name), Used: w.Utilization, ResetAt: time.Unix(w.ResetsAt, 0)})
+		}
 	case e.Type == "result":
 		if e.IsError {
-			io.WriteString(out, e.Result+"\n")
+			r.Failure = e.Result
 		}
 		u := e.Usage
-		usage = core.Usage{InputTokens: u.Input + u.CacheCreation + u.CacheRead, OutputTokens: u.Output}
+		r.usage = core.Usage{InputTokens: u.Input + u.CacheCreation + u.CacheRead, OutputTokens: u.Output, Windows: r.windows}
 	}
-	return usage
 }

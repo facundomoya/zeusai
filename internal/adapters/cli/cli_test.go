@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os/exec"
 	"strings"
 	"testing"
@@ -10,7 +12,6 @@ import (
 	"zeusai/internal/core"
 )
 
-// The tests use the go command, which is always present where tests run.
 func TestVersion(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -59,7 +60,7 @@ func TestStream(t *testing.T) {
 func TestJSONLines(t *testing.T) {
 	var out strings.Builder
 	var events []string
-	err := JSONLines(context.Background(), &out, func(e []byte) { events = append(events, string(e)) },
+	err := JSONLines(context.Background(), &out, "", func(e []byte) { events = append(events, string(e)) },
 		"go", "env", "-json", "GOOS")
 
 	if err != nil {
@@ -67,5 +68,19 @@ func TestJSONLines(t *testing.T) {
 	}
 	if len(events) != 0 || !strings.Contains(out.String(), "GOOS") {
 		t.Errorf("events %q, out %q: a multi-line object is not one event per line, so it goes to out", events, out.String())
+	}
+}
+
+func TestJSONLinesSendsTheInput(t *testing.T) {
+	var events []string
+	input := "first line\nsecond \"line\" & more"
+	err := JSONLines(context.Background(), io.Discard, input, func(e []byte) { events = append(events, string(e)) },
+		"go", "run", "testdata/echo.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(input)
+	if len(events) != 1 || events[0] != string(want) {
+		t.Errorf("events = %q, want the whole input back", events)
 	}
 }

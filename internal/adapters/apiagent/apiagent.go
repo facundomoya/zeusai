@@ -1,4 +1,3 @@
-// Package apiagent talks directly to official provider APIs for users who only have an API key.
 package apiagent
 
 import (
@@ -14,20 +13,17 @@ import (
 
 var _ ports.Provider = (*Provider)(nil)
 
-// Provider is one official API reached with an API key.
 type Provider struct {
 	id, name string
-	envVar   string // also the key name in the secret store
+	envVar   string
 	access   core.Access
-	website  string // where to get a key
-	url      string // endpoint that lists models: validates a key without spending tokens
+	website  string
+	url      string
 	headers  func(key string) map[string]string
 	secrets  ports.SecretStore
 	client   *http.Client
 }
 
-// All returns the supported APIs. Keys are read from the environment first,
-// then from the secret store.
 func All(secrets ports.SecretStore) []*Provider {
 	bearer := func(key string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + key}
@@ -62,7 +58,6 @@ func (p *Provider) Website() string { return p.website }
 
 func (p *Provider) DefaultAccess() core.Access { return p.access }
 
-// Detect finds the API key and checks it against the provider.
 func (p *Provider) Detect(ctx context.Context) (string, error) {
 	key, err := p.key()
 	if err != nil {
@@ -88,7 +83,7 @@ func (p *Provider) Detect(ctx context.Context) (string, error) {
 	switch {
 	case resp.StatusCode < 300:
 		return "", nil
-	case resp.StatusCode == http.StatusBadRequest, // Gemini answers 400 to a bad key
+	case resp.StatusCode == http.StatusBadRequest,
 		resp.StatusCode == http.StatusUnauthorized,
 		resp.StatusCode == http.StatusForbidden:
 		return "", fmt.Errorf("%s: %w", p.id, core.ErrInvalidKey)

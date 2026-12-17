@@ -1,5 +1,3 @@
-// Package config reads and writes the generated config.yaml.
-// It implements ports.ConfigStore.
 package config
 
 import (
@@ -17,17 +15,14 @@ import (
 
 var _ ports.ConfigStore = (*Store)(nil)
 
-// Store is the YAML config adapter.
 type Store struct {
 	path string
 }
 
-// New returns a store for the config file at path.
 func New(path string) *Store {
 	return &Store{path: path}
 }
 
-// Load reads the config. It returns core.ErrNotFound if the file does not exist yet.
 func (s *Store) Load() (core.Config, error) {
 	var cfg core.Config
 	data, err := os.ReadFile(s.path)
@@ -43,7 +38,6 @@ func (s *Store) Load() (core.Config, error) {
 	return cfg, nil
 }
 
-// Save writes the config, creating its folder if needed.
 func (s *Store) Save(cfg core.Config) error {
 	data, err := yaml.Marshal(cfg)
 	if err != nil {

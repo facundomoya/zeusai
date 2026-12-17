@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// StartChoice is what the user picked on the start screen.
 type StartChoice int
 
 const (
@@ -17,8 +16,6 @@ const (
 	StartConfig
 )
 
-// RunStart shows the logo with init and config. init stays dim and cannot be
-// chosen until canInit, that is, until config was saved with an AI turned on.
 func RunStart(canInit bool) (StartChoice, error) {
 	final, err := tea.NewProgram(newStart(canInit), tea.WithAltScreen()).Run()
 	if err != nil {
@@ -29,7 +26,7 @@ func RunStart(canInit bool) (StartChoice, error) {
 
 type startModel struct {
 	canInit       bool
-	cursor        StartChoice // StartInit or StartConfig
+	cursor        StartChoice
 	choice        StartChoice
 	width, height int
 }

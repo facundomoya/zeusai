@@ -10,7 +10,7 @@ import (
 )
 
 func TestGetAndSet(t *testing.T) {
-	gokeyring.MockInit() // in-memory keyring: tests never touch the real one
+	gokeyring.MockInit()
 	var s Store
 
 	if _, err := s.Get("GEMINI_API_KEY"); !errors.Is(err, core.ErrNotFound) {

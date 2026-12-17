@@ -11,7 +11,6 @@ import (
 	"zeusai/internal/ports"
 )
 
-// fakeProvider is a provider; fakeRunner can also run prompts.
 type fakeProvider struct{ id string }
 
 func (f fakeProvider) ID() string                 { return f.id }

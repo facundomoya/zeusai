@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"zeusai/internal/core"
 	"zeusai/internal/ports"
@@ -25,7 +26,6 @@ func (f fakeProvider) Detect(context.Context) (string, error) {
 	return f.version, f.err
 }
 
-// fakeStore is an in-memory UsageStore; the detector reads it from several goroutines.
 type fakeStore struct {
 	mu     sync.Mutex
 	states map[string]core.ProviderState
@@ -42,6 +42,10 @@ func (s *fakeStore) State(_ context.Context, id string) (core.ProviderState, err
 	}
 	return st, nil
 }
+
+func (s *fakeStore) Totals(context.Context, time.Time) ([]core.UsageTotal, error) { return nil, nil }
+func (s *fakeStore) SetWindows(context.Context, string, []core.PlanWindow) error  { return nil }
+func (s *fakeStore) Windows(context.Context) ([]core.PlanWindow, error)           { return nil, nil }
 
 func (s *fakeStore) SetState(_ context.Context, st core.ProviderState) error {
 	s.mu.Lock()
@@ -98,7 +102,6 @@ func TestScan(t *testing.T) {
 	}
 }
 
-// fakeLister is a provider that lists models.
 type fakeLister struct {
 	fakeProvider
 	models []string
@@ -121,5 +124,26 @@ func TestScanListsModels(t *testing.T) {
 	}
 	if results[1].State.Status != core.StatusNotSignedIn {
 		t.Errorf("empty = %s, want not signed in: with no models it cannot run tasks", results[1].State.Status)
+	}
+}
+
+func TestScanKeepsALimitUntilItsReset(t *testing.T) {
+	later, earlier := time.Now().Add(time.Hour).Truncate(time.Second), time.Now().Add(-time.Hour)
+	store := &fakeStore{states: map[string]core.ProviderState{
+		"limited": {Provider: "limited", Status: core.StatusLimitReached, ResetAt: later},
+		"renewed": {Provider: "renewed", Status: core.StatusLimitReached, ResetAt: earlier},
+	}}
+	providers := []ports.Provider{fakeProvider{id: "limited"}, fakeProvider{id: "renewed"}}
+
+	results, err := New(providers, store).Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if st := results[0].State; st.Status != core.StatusLimitReached || !st.ResetAt.Equal(later) {
+		t.Errorf("limited = %+v, want the limit kept until its reset", st)
+	}
+	if results[1].State.Status != core.StatusReady {
+		t.Errorf("renewed = %s, want ready once the reset time passed", results[1].State.Status)
 	}
 }

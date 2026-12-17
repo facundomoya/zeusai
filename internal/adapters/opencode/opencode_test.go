@@ -1,37 +1,42 @@
 package opencode
 
 import (
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
 	"zeusai/internal/core"
 )
 
-func TestReadEvent(t *testing.T) {
-	lines := []string{
+func readAll(lines ...string) (reader, string) {
+	var out strings.Builder
+	r := reader{out: &out}
+	for _, l := range lines {
+		r.read([]byte(l))
+	}
+	return r, out.String()
+}
+
+func TestReader(t *testing.T) {
+	r, text := readAll(
 		`{"type":"step_start","part":{"type":"step-start"}}`,
 		`{"type":"text","part":{"type":"text","text":"hi"}}`,
 		`{"type":"step_finish","part":{"type":"step-finish","tokens":{"total":6610,"input":6573,"output":12}}}`,
 		`{"type":"step_finish","part":{"type":"step-finish","tokens":{"input":100,"output":3}}}`,
+	)
+	if text != "hi\n" {
+		t.Errorf("text = %q, want the answer", text)
 	}
-	var out strings.Builder
-	var usage core.Usage
-	for _, l := range lines {
-		usage = readEvent([]byte(l), &out, usage)
-	}
-
-	if out.String() != "hi\n" {
-		t.Errorf("text = %q, want the answer", out.String())
-	}
-	if usage != (core.Usage{InputTokens: 6673, OutputTokens: 15}) {
-		t.Errorf("usage = %+v, want every step added up", usage)
+	if !reflect.DeepEqual(r.usage, core.Usage{InputTokens: 6673, OutputTokens: 15}) {
+		t.Errorf("usage = %+v, want every step added up", r.usage)
 	}
 }
 
-func TestReadEventShowsErrors(t *testing.T) {
-	var out strings.Builder
-	readEvent([]byte(`{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error."}}}`), &out, core.Usage{})
-	if out.String() != "Unexpected server error.\n" {
-		t.Errorf("text = %q, want the error message", out.String())
+func TestReaderFailure(t *testing.T) {
+	r, text := readAll(`{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error."}}}`)
+	err := r.Err("opencode", errors.New("exit status 1"))
+	if text != "" || err == nil || err.Error() != "opencode: Unexpected server error." {
+		t.Errorf("text = %q, err = %v; want the message as the error", text, err)
 	}
 }

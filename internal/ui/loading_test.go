@@ -13,8 +13,8 @@ func TestLoadingBar(t *testing.T) {
 	}{
 		{0, "▰▰▰▱▱▱▱"},
 		{1, "▱▰▰▰▱▱▱"},
-		{4, "▱▱▱▱▰▰▰"}, // right edge
-		{5, "▱▱▱▰▰▰▱"}, // bouncing back
+		{4, "▱▱▱▱▰▰▰"},
+		{5, "▱▱▱▰▰▰▱"},
 	}
 	for _, tt := range tests {
 		if got := loadingBar(tt.frame); got != tt.want {
@@ -24,8 +24,8 @@ func TestLoadingBar(t *testing.T) {
 }
 
 func TestAnswerHeader(t *testing.T) {
-	want := " Claude Code  model: Claude Sonnet  task: data analysis"
-	if got := AnswerHeader("Claude Code", "Claude Sonnet", core.TaskDataAnalysis); got != want {
+	want := " Claude Code  model: Claude Sonnet  task: architecture"
+	if got := AnswerHeader("Claude Code", "Claude Sonnet", core.TaskArchitecture); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

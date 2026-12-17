@@ -7,7 +7,6 @@ import (
 	"zeusai/internal/core"
 )
 
-// claudeModels are the Claude Code models from the real catalog.
 func claudeModels(t *testing.T) []Candidate {
 	models, err := catalog.Models()
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -26,10 +27,22 @@ func (f fakeProvider) Detect(context.Context) (string, error) {
 	return "", nil
 }
 
-// fakeTasks plans two options, best first, and records which one ran.
 type fakeTasks struct {
-	err error
-	ran *router.Option
+	err    error
+	ran    *router.Option
+	memory *[]core.Memory
+}
+
+func (f fakeTasks) Remember(_ context.Context, note string) error {
+	*f.memory = append(*f.memory, core.Memory{Kind: core.MemoryNote, Content: note, CreatedAt: time.Date(2026, 12, 17, 9, 5, 0, 0, time.Local)})
+	return nil
+}
+
+func (f fakeTasks) Memories(context.Context) ([]core.Memory, error) { return *f.memory, nil }
+
+func (f fakeTasks) Forget(context.Context) error {
+	*f.memory = nil
+	return nil
 }
 
 func (f fakeTasks) Plan(prompt string) engine.Plan {
@@ -51,11 +64,19 @@ func (f fakeTasks) Run(_ context.Context, plan engine.Plan, choice router.Option
 	return core.Usage{InputTokens: 1200, OutputTokens: 80}, err
 }
 
+func (f fakeTasks) Usage(context.Context) (engine.Report, error) {
+	return engine.Report{
+		Today:   []core.UsageTotal{{Provider: "claude", Tasks: 2, InputTokens: 150, OutputTokens: 15}},
+		Week:    []core.UsageTotal{{Provider: "claude", Tasks: 5, InputTokens: 900, OutputTokens: 40}},
+		Windows: []core.PlanWindow{{Provider: "claude", Name: "5-hour", Used: 0.66, ResetAt: time.Now().Add(time.Hour)}},
+	}, nil
+}
+
 func testApp(tasks Tasks) *app {
 	a := newApp(context.Background(), AppInfo{
-		Version: "0.1.0-dev", Tasks: tasks,
+		Version: "0.1.0-dev", Folder: `C:\projects\shop`, Tasks: tasks,
 		Providers: []ProviderRow{
-			{Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}},
+			{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}},
 			{Name: "Gemini CLI", Website: "geminicli.com", State: core.ProviderState{Status: core.StatusNotFound}},
 		},
 	})
@@ -69,13 +90,11 @@ func pressKeys(a *app, keys ...tea.KeyType) {
 	}
 }
 
-// submit types prompt and presses Enter.
 func submit(a *app, prompt string) {
 	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(prompt)})
 	pressKeys(a, tea.KeyEnter)
 }
 
-// finish feeds the running task's messages back until it ends.
 func finish(a *app) {
 	for a.running {
 		a.Update(<-a.msgs)
@@ -93,7 +112,7 @@ func TestTaskRunsWithTheChosenAI(t *testing.T) {
 		t.Errorf("ran %s, want the first option", ran.Provider.Name())
 	}
 	view := plain(a.View())
-	for _, want := range []string{"███████╗", "AI task router  0.1.0-dev", "Copilot CLI  model: Claude Sonnet 5.5  task: debug", "answer to fix the bug", "Claude Code"} {
+	for _, want := range []string{"███████╗", "AI task router  0.1.0-dev", `project shop  C:\projects\shop`, "Type what you want done in shop", "Copilot CLI  model: Claude Sonnet 5.5  task: debug", "answer to fix the bug", "Claude Code"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -106,7 +125,6 @@ func TestTaskRunsWithTheChosenAI(t *testing.T) {
 	}
 }
 
-// plain removes colors, so tests can match the text.
 func plain(s string) string { return ansi.Strip(s) }
 
 func TestWelcomeTellsWhatToDo(t *testing.T) {
@@ -222,5 +240,52 @@ func TestScrollingUpStaysWhileOutputArrives(t *testing.T) {
 
 	if a.output.YOffset != offset {
 		t.Errorf("view moved from %d to %d while the user was reading above", offset, a.output.YOffset)
+	}
+}
+
+func TestUsageCommand(t *testing.T) {
+	var ran router.Option
+	a := testApp(fakeTasks{ran: &ran})
+
+	submit(a, "/usage")
+
+	view := plain(a.View())
+	for _, want := range []string{"Usage", "today          2 tasks · 150 tokens in · 15 tokens out", "last 7 days    5 tasks", "5-hour plan    66% used, renews"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("usage is missing %q", want)
+		}
+	}
+	if ran.Provider != nil {
+		t.Error("/usage must not run a task")
+	}
+}
+
+func TestMemoryCommands(t *testing.T) {
+	var ran router.Option
+	memory := []core.Memory{{Kind: core.MemorySummary, Content: "Task: add login\nDone by: Claude Code", CreatedAt: time.Date(2026, 12, 17, 9, 0, 0, 0, time.Local)}}
+	a := testApp(fakeTasks{ran: &ran, memory: &memory})
+
+	submit(a, "/remember Use tabs.")
+	submit(a, "/memory")
+
+	view := plain(a.View())
+	for _, want := range []string{"Remembered.", "What Zeus remembers about shop", "Dec 17 09:00  task  add login", "Dec 17 09:05  note  Use tabs."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view is missing %q", want)
+		}
+	}
+
+	submit(a, "/forget")
+	submit(a, "/memory")
+	if len(memory) != 2 {
+		t.Fatal("/forget must ask before deleting; anything else in between cancels it")
+	}
+	submit(a, "/forget")
+	submit(a, "/forget")
+	if len(memory) != 0 || !strings.Contains(plain(a.View()), "Zeus forgot everything about shop.") {
+		t.Errorf("memory = %+v after confirming /forget", memory)
+	}
+	if ran.Provider != nil {
+		t.Error("memory commands must not run a task")
 	}
 }

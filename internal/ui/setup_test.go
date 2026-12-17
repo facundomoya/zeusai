@@ -21,6 +21,8 @@ var (
 	down  = tea.KeyMsg{Type: tea.KeyDown}
 	tab   = tea.KeyMsg{Type: tea.KeyTab}
 	enter = tea.KeyMsg{Type: tea.KeyEnter}
+	right = tea.KeyMsg{Type: tea.KeyRight}
+	left  = tea.KeyMsg{Type: tea.KeyLeft}
 )
 
 var (
@@ -29,7 +31,6 @@ var (
 	copilot = TaskChoice{ProviderID: "copilot", Model: "default"}
 )
 
-// newModel has Claude Code and Copilot CLI ready, Gemini CLI missing, and one task.
 func newModel() setupModel {
 	return newSetup([]SetupRow{
 		{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}, Access: core.AccessSubscription, Enabled: true},
@@ -38,7 +39,7 @@ func newModel() setupModel {
 	}, []TaskRow{{Type: core.TaskDebug, Choices: []TaskChoice{sonnet, copilot, haiku}}})
 }
 
-func TestSetupEnterChangesTheSelectedLine(t *testing.T) {
+func TestSetupKeysChangeTheSelectedLine(t *testing.T) {
 	m := press(newModel(), enter, tab)
 	if m.ready[0].Enabled || m.ready[0].Access != core.AccessFree {
 		t.Errorf("enter and tab on an AI gave %+v; want it off with the next plan type", m.ready[0])
@@ -47,9 +48,18 @@ func TestSetupEnterChangesTheSelectedLine(t *testing.T) {
 		t.Fatalf("with Claude Code off, debug uses choice %d; want Copilot CLI", got)
 	}
 
-	m = press(m, enter, down, down, enter) // Claude Code back on, then the next choice for debug
-	if got := m.tasks[0].Choices[m.tasks[0].Current]; got != haiku {
-		t.Errorf("enter on the task gave %+v; want Haiku", got)
+	m = press(m, enter, down, down, enter)
+	choice := func() TaskChoice { return m.tasks[0].Choices[m.tasks[0].Current] }
+	if choice() != copilot {
+		t.Errorf("enter on a task changed it to %+v; only the arrows change models", choice())
+	}
+	for _, step := range []struct {
+		key  tea.KeyMsg
+		want TaskChoice
+	}{{right, haiku}, {right, sonnet}, {left, haiku}, {left, copilot}} {
+		if m = press(m, step.key); choice() != step.want {
+			t.Errorf("%s gave %+v; want %+v", step.key, choice(), step.want)
+		}
 	}
 	if m.saved {
 		t.Fatal("changing a line must not save")
@@ -59,14 +69,14 @@ func TestSetupEnterChangesTheSelectedLine(t *testing.T) {
 	if m.saved || !strings.Contains(m.View(), "Save these settings?") {
 		t.Fatal("enter on Save must ask first")
 	}
-	m = press(m, enter) // Yes is selected
+	m = press(m, enter)
 	if !m.saved {
 		t.Error("Yes should save")
 	}
 }
 
 func TestSetupSaveAnsweredNo(t *testing.T) {
-	m := press(newModel(), down, down, down, enter, tab, enter) // Save, then No
+	m := press(newModel(), down, down, down, enter, tab, enter)
 	if m.saved || m.ask != noQuestion {
 		t.Error("No must close the box without saving")
 	}
@@ -82,7 +92,7 @@ func TestSetupEscAsksOnlyWithChanges(t *testing.T) {
 	if !strings.Contains(m.View(), "Leave without saving") {
 		t.Fatal("Esc with changes must ask first")
 	}
-	m = press(m, enter) // No is selected
+	m = press(m, enter)
 	if m.ask != noQuestion || m.saved {
 		t.Error("No must keep the user on the screen with their changes")
 	}
@@ -96,7 +106,7 @@ func TestSetupExplainsTheSelectedTask(t *testing.T) {
 }
 
 func TestSetupSearchAgain(t *testing.T) {
-	m := press(newModel(), down, down, down, down, down, enter) // the last line; the missing AI cannot be reached
+	m := press(newModel(), down, down, down, down, down, enter)
 	if !m.searchAgain || m.saved {
 		t.Error("enter on the last line should ask to search again without saving")
 	}
@@ -126,7 +136,7 @@ func TestSetupView(t *testing.T) {
 
 func TestSetupWithNoAI(t *testing.T) {
 	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, []TaskRow{{Type: core.TaskDebug}})
-	m = press(m, enter, enter) // Save, then Yes
+	m = press(m, enter, enter)
 
 	if !strings.Contains(m.View(), "No AI found yet") || strings.Contains(m.View(), "Who does each task") || !m.saved {
 		t.Error("with no AI ready, only Save is left to choose")

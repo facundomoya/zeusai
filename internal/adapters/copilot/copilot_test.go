@@ -1,6 +1,8 @@
 package copilot
 
 import (
+	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,31 +23,34 @@ func TestModelChoices(t *testing.T) {
 	}
 }
 
-func TestReadEvent(t *testing.T) {
-	lines := []string{
+func readAll(lines ...string) (reader, string) {
+	var out strings.Builder
+	r := reader{out: &out}
+	for _, l := range lines {
+		r.read([]byte(l))
+	}
+	return r, out.String()
+}
+
+func TestReader(t *testing.T) {
+	r, text := readAll(
 		`{"type":"session.start","data":{"selectedModel":"auto"}}`,
 		`{"type":"assistant.message_delta","data":{"deltaContent":"hi"}}`,
 		`{"type":"assistant.message","data":{"content":"hi","outputTokens":5}}`,
 		`{"type":"result","exitCode":0,"usage":{"premiumRequests":1}}`,
+	)
+	if text != "hi\n" {
+		t.Errorf("text = %q, want the answer", text)
 	}
-	var out strings.Builder
-	var usage core.Usage
-	for _, l := range lines {
-		usage = readEvent([]byte(l), &out, usage)
-	}
-
-	if out.String() != "hi\n" {
-		t.Errorf("text = %q, want the answer", out.String())
-	}
-	if usage != (core.Usage{OutputTokens: 5, PremiumRequests: 1}) {
-		t.Errorf("usage = %+v", usage)
+	if !reflect.DeepEqual(r.usage, core.Usage{OutputTokens: 5, PremiumRequests: 1}) {
+		t.Errorf("usage = %+v", r.usage)
 	}
 }
 
-func TestReadEventShowsErrors(t *testing.T) {
-	var out strings.Builder
-	readEvent([]byte(`{"type":"session.error","data":{"errorType":"query","message":"Execution failed: Model \"x\" is not available."}}`), &out, core.Usage{})
-	if out.String() != "Execution failed: Model \"x\" is not available.\n" {
-		t.Errorf("text = %q, want the error message", out.String())
+func TestReaderFailure(t *testing.T) {
+	r, text := readAll(`{"type":"session.error","data":{"errorType":"query","message":"Execution failed: Model \"x\" is not available."}}`)
+	err := r.Err("copilot", errors.New("exit status 1"))
+	if text != "" || err == nil || !strings.Contains(err.Error(), "is not available") {
+		t.Errorf("text = %q, err = %v; want the message as the error", text, err)
 	}
 }

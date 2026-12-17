@@ -2,7 +2,6 @@ package core
 
 import "time"
 
-// Status is whether a provider can be used right now.
 type Status string
 
 const (
@@ -12,10 +11,9 @@ const (
 	StatusInvalidKey   Status = "invalid_key"
 	StatusNotFound     Status = "not_found"
 	StatusDisabled     Status = "disabled"
-	StatusError        Status = "error" // the check failed for an unexpected reason
+	StatusError        Status = "error"
 )
 
-// Access is how a provider is paid for.
 type Access string
 
 const (
@@ -25,13 +23,12 @@ const (
 	AccessUnknown      Access = "unknown"
 )
 
-// ProviderState is the last known state of a provider.
 type ProviderState struct {
 	Provider  string
 	Status    Status
 	Access    Access
 	Plan      string
 	Version   string
-	ResetAt   time.Time // zero unless the limit was reached
+	ResetAt   time.Time
 	CheckedAt time.Time
 }

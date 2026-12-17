@@ -10,7 +10,6 @@ import (
 	"zeusai/internal/core"
 )
 
-// SetupRow is one AI in the setup screen.
 type SetupRow struct {
 	ID, Name, Website string
 	State             core.ProviderState
@@ -18,15 +17,12 @@ type SetupRow struct {
 	Access            core.Access
 }
 
-// TaskRow is one kind of task in the setup screen, with the AIs and models
-// that can run it, best first. Current is the chosen one, or -1 when none is on.
 type TaskRow struct {
 	Type    core.TaskType
 	Choices []TaskChoice
 	Current int
 }
 
-// TaskChoice is a model that can run a kind of task, and the AI that runs it.
 type TaskChoice struct {
 	ProviderID, ModelID, Model string
 }
@@ -44,24 +40,17 @@ var (
 		core.TaskCommit:       "writing commit messages",
 		core.TaskExplain:      "explaining code or how something works",
 		core.TaskSmall:        "short questions and quick changes",
-		core.TaskDataAnalysis: "exploring data, such as CSV files and charts",
-		core.TaskSQL:          "writing and fixing database queries",
-		core.TaskDataPipeline: "moving and transforming data between systems",
-		core.TaskML:           "machine learning models",
 	}
 )
 
-// question is what the Yes/No box asks before an action.
 type question int
 
 const (
 	noQuestion question = iota
 	askSave
-	askLeave // leave without saving the changes
+	askLeave
 )
 
-// SetupResult is what the user did on the setup screen: the ready AIs and the
-// tasks as edited, and whether they saved or asked to search for AIs again.
 type SetupResult struct {
 	Ready       []SetupRow
 	Tasks       []TaskRow
@@ -69,8 +58,6 @@ type SetupResult struct {
 	SearchAgain bool
 }
 
-// RunSetup shows the setup screen: the AIs that are ready, which one runs each
-// kind of task, and the rest with their websites.
 func RunSetup(rows []SetupRow, tasks []TaskRow) (SetupResult, error) {
 	final, err := tea.NewProgram(newSetup(rows, tasks), tea.WithAltScreen()).Run()
 	if err != nil {
@@ -80,7 +67,6 @@ func RunSetup(rows []SetupRow, tasks []TaskRow) (SetupResult, error) {
 	return SetupResult{Ready: m.ready, Tasks: m.tasks, Saved: m.saved, SearchAgain: m.searchAgain}, nil
 }
 
-// setupModel's lines, top to bottom: one per ready AI, one per task, save, search again.
 type setupModel struct {
 	ready, missing []SetupRow
 	tasks          []TaskRow
@@ -89,7 +75,7 @@ type setupModel struct {
 	searchAgain    bool
 	changed        bool
 	ask            question
-	yes            bool // the answer selected in the Yes/No box
+	yes            bool
 }
 
 func newSetup(rows []SetupRow, tasks []TaskRow) setupModel {
@@ -139,16 +125,11 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			row.Enabled = !row.Enabled
 			m.fixTasks()
 			m.changed = true
-		default:
-			m.nextChoice(&m.tasks[m.cursor-len(m.ready)])
-			m.changed = true
 		}
-	case "tab", "right":
-		if m.cursor < len(m.ready) {
-			row := &m.ready[m.cursor]
-			row.Access = next(accessOrder, row.Access)
-			m.changed = true
-		}
+	case "right", "tab":
+		m.change(1)
+	case "left", "shift+tab":
+		m.change(-1)
 	case "esc":
 		if m.changed {
 			m.ask, m.yes = askLeave, false
@@ -161,7 +142,6 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// answer handles the keys while the Yes/No box is open.
 func (m setupModel) answer(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "left", "right", "tab", "up", "down":
@@ -186,7 +166,6 @@ func (m setupModel) answer(key string) (tea.Model, tea.Cmd) {
 	return m, tea.Quit
 }
 
-// access returns how the user pays for the AI.
 func (m setupModel) access(id string) core.Access {
 	for _, r := range m.ready {
 		if r.ID == id {
@@ -196,8 +175,6 @@ func (m setupModel) access(id string) core.Access {
 	return core.AccessUnknown
 }
 
-// accessLabel shows how an AI is paid for: free in green, subscription in
-// violet, pay per use in red.
 func accessLabel(a core.Access) string {
 	label := fmt.Sprintf("%-13s", words(string(a)))
 	switch a {
@@ -212,7 +189,6 @@ func accessLabel(a core.Access) string {
 	}
 }
 
-// on reports whether the AI is ready and turned on.
 func (m setupModel) on(id string) bool {
 	for _, r := range m.ready {
 		if r.ID == id {
@@ -222,10 +198,23 @@ func (m setupModel) on(id string) bool {
 	return false
 }
 
-// nextChoice moves the task to its next choice whose AI is on.
-func (m setupModel) nextChoice(t *TaskRow) {
-	for k := 1; k <= len(t.Choices); k++ {
-		if i := (t.Current + k) % len(t.Choices); m.on(t.Choices[i].ProviderID) {
+func (m *setupModel) change(step int) {
+	switch {
+	case m.cursor < len(m.ready):
+		row := &m.ready[m.cursor]
+		row.Access = cycle(accessOrder, row.Access, step)
+	case m.cursor < m.saveLine():
+		m.nextChoice(&m.tasks[m.cursor-len(m.ready)], step)
+	default:
+		return
+	}
+	m.changed = true
+}
+
+func (m setupModel) nextChoice(t *TaskRow, step int) {
+	n := len(t.Choices)
+	for k := 1; k <= n; k++ {
+		if i := ((t.Current+step*k)%n + n) % n; m.on(t.Choices[i].ProviderID) {
 			t.Current = i
 			return
 		}
@@ -233,22 +222,20 @@ func (m setupModel) nextChoice(t *TaskRow) {
 	t.Current = -1
 }
 
-// fixTasks gives every task whose AI is off the best choice that is on.
 func (m setupModel) fixTasks() {
 	for i := range m.tasks {
 		t := &m.tasks[i]
 		if t.Current < 0 || !m.on(t.Choices[t.Current].ProviderID) {
 			t.Current = -1
-			m.nextChoice(t)
+			m.nextChoice(t, 1)
 		}
 	}
 }
 
-// next returns the value after v in values, starting over at the end.
-func next[T comparable](values []T, v T) T {
+func cycle[T comparable](values []T, v T, step int) T {
 	for i, x := range values {
 		if x == v {
-			return values[(i+1)%len(values)]
+			return values[(i+step+len(values))%len(values)]
 		}
 	}
 	return values[0]
@@ -305,11 +292,10 @@ func (m setupModel) View() string {
 		b.WriteString("\n" + m.questionBox() + "\n")
 		return b.String()
 	}
-	b.WriteString("\n" + keyHelp("Up/Down", "move", "Enter", "change or save", "Tab", "plan type", "Esc", "cancel") + "\n")
+	b.WriteString("\n" + keyHelp("Up/Down", "move", "Left/Right", "change model or plan type", "Enter", "turn AI on or off, or save", "Esc", "cancel") + "\n")
 	return b.String()
 }
 
-// questionBox asks Yes or No; the selected answer is in gold.
 func (m setupModel) questionBox() string {
 	text := "Save these settings?"
 	if m.ask == askLeave {
