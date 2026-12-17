@@ -3,25 +3,11 @@ package copilot
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
 	"zeusai/internal/core"
 )
-
-func TestModelChoices(t *testing.T) {
-	help := "Settings:\r\n\r\n" +
-		"  `logLevel`: how much to log\r\n    - \"info\"\r\n\r\n" +
-		"  `model`: AI model to use for Copilot CLI\r\n    - \"claude-sonnet-5.5\"\r\n    - \"gpt-6.2-sol\"\r\n\r\n" +
-		"  `contextTier`: context window tier\r\n    - \"default\"\r\n"
-
-	got := modelChoices(help)
-
-	if !slices.Equal(got, []string{"claude-sonnet-5.5", "gpt-6.2-sol"}) {
-		t.Errorf("modelChoices = %v, want only the model setting's choices", got)
-	}
-}
 
 func readAll(lines ...string) (reader, string) {
 	var out strings.Builder
@@ -52,5 +38,16 @@ func TestReaderFailure(t *testing.T) {
 	err := r.Err("copilot", errors.New("exit status 1"))
 	if text != "" || err == nil || !strings.Contains(err.Error(), "is not available") {
 		t.Errorf("text = %q, err = %v; want the message as the error", text, err)
+	}
+}
+
+func TestReaderSkipsToolOnlyMessages(t *testing.T) {
+	_, text := readAll(
+		`{"type":"assistant.message","data":{"content":"","outputTokens":30}}`,
+		`{"type":"assistant.message_delta","data":{"deltaContent":"done"}}`,
+		`{"type":"assistant.message","data":{"content":"done","outputTokens":5}}`,
+	)
+	if text != "done\n" {
+		t.Errorf("text = %q, want no empty lines for messages that only used tools", text)
 	}
 }

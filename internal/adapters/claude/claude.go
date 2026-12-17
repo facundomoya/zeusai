@@ -81,6 +81,7 @@ type reader struct {
 	out     io.Writer
 	usage   core.Usage
 	windows []core.PlanWindow
+	wrote   bool
 	cli.Outcome
 }
 
@@ -92,8 +93,10 @@ func (r *reader) read(line []byte) {
 	switch {
 	case e.Type == "stream_event" && e.Event.Type == "content_block_delta" && e.Event.Delta.Type == "text_delta":
 		io.WriteString(r.out, e.Event.Delta.Text)
-	case e.Type == "stream_event" && e.Event.Type == "message_stop":
+		r.wrote = true
+	case e.Type == "stream_event" && e.Event.Type == "message_stop" && r.wrote:
 		io.WriteString(r.out, "\n")
+		r.wrote = false
 	case e.Type == "rate_limit_event":
 		r.Limited, r.ResetAt = e.RateLimit.Status == "rejected", time.Unix(e.RateLimit.ResetsAt, 0)
 		r.windows = nil

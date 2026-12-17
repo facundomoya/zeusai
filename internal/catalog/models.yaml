@@ -25,22 +25,14 @@
   cost: 1
   quality: {default: 3, architecture: 2, small: 4, commit: 4, explain: 4}
 
-# Copilot lists every model it supports but not which ones the user's plan
-# includes, so "auto", where Copilot picks one the plan includes, is rated like
-# Claude Sonnet, its usual pick, and every listed model gets lower ratings: the
-# user can choose one in config, and none is picked by default.
+# Copilot does not say which models the user's plan includes, so Zeus only uses
+# "auto", where Copilot picks a model the plan includes.
 - provider: copilot
   id: auto
   name: auto
   speed: 4
   cost: 2
   quality: {default: 4, architecture: 3}
-- provider: copilot
-  id: ""
-  name: listed
-  speed: 3
-  cost: 3
-  quality: {default: 3}
 
 - provider: codex
   id: gpt-6.2-sol

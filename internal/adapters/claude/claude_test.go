@@ -65,3 +65,15 @@ func TestReaderPlanWindows(t *testing.T) {
 		t.Errorf("windows = %+v, limited %v; want %+v", r.usage.Windows, r.Limited, want)
 	}
 }
+
+func TestReaderSkipsToolOnlyMessages(t *testing.T) {
+	_, text := readAll(
+		`{"type":"stream_event","event":{"type":"message_stop"}}`,
+		`{"type":"stream_event","event":{"type":"message_stop"}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}}`,
+		`{"type":"stream_event","event":{"type":"message_stop"}}`,
+	)
+	if text != "done\n" {
+		t.Errorf("text = %q, want no empty lines for messages that only used tools", text)
+	}
+}

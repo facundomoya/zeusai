@@ -131,7 +131,7 @@ func TestWelcomeTellsWhatToDo(t *testing.T) {
 	var ran router.Option
 	a := testApp(fakeTasks{ran: &ran})
 	view := plain(a.View())
-	for _, want := range []string{"Type what you want done", "explain this project", "chosen for it in config"} {
+	for _, want := range []string{"Type what you want done in shop", "Commands: /model", "/usage what you used", "chosen for it in config"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("welcome is missing %q", want)
 		}

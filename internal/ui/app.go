@@ -181,7 +181,7 @@ func (a *app) submit() tea.Cmd {
 	}
 	a.input.SetValue("")
 	a.output.GotoBottom()
-	a.log.WriteString("\n" + accent.Render("> "+prompt) + "\n")
+	a.log.WriteString("\n> " + prompt + "\n")
 	defer a.refresh()
 
 	forgetAsked := a.forgetAsked
@@ -340,17 +340,15 @@ func (a *app) View() string {
 	parts = append(parts,
 		a.output.View(),
 		box.Width(a.width-2).Render(a.input.View()),
-		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "scroll", "/model", "choose the AI for the next task", "/usage", "what you used", "/memory", "what Zeus remembers", "Ctrl+C", "quit"))
+		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 func welcome(folder string) string {
 	var b strings.Builder
-	b.WriteString("Type what you want done in " + accent.Render(filepath.Base(folder)) + " and press Enter. For example:\n\n")
-	for _, example := range []string{"explain this project", "fix the error in the login", "add tests for the parser"} {
-		b.WriteString("  " + accent.Render(example) + "\n")
-	}
-	b.WriteString("\n" + muted.Render("Each kind of task goes to the AI chosen for it in config. Zeus remembers what was done here and tells the next AI.") + "\n")
+	b.WriteString("Type what you want done in " + filepath.Base(folder) + " and press Enter.\n")
+	b.WriteString(muted.Render("Commands: ") + "/model" + muted.Render(" pick the AI for the next task · ") + "/usage" + muted.Render(" what you used · ") + "/memory" + muted.Render(" what Zeus remembers") + "\n")
+	b.WriteString(muted.Render("Each kind of task goes to the AI chosen for it in config. Zeus remembers what was done here and tells the next AI.") + "\n")
 	return b.String()
 }
 
