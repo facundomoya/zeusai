@@ -12,6 +12,7 @@ import (
 var (
 	boldText   = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
 	inlineCode = regexp.MustCompile("`([^`\n]+)`")
+	boldStyle  = lipgloss.NewStyle().Bold(true)
 	codeText   = lipgloss.NewStyle().Foreground(lipgloss.Color("81"))
 	codeBox    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240")).Padding(0, 1)
 )
@@ -43,14 +44,10 @@ func pretty(text string, width int) string {
 		case strings.HasPrefix(trimmed, engine.TaskPrefix):
 			out = append(out, " • "+strings.TrimSpace(strings.TrimPrefix(trimmed, engine.TaskPrefix)))
 		case strings.HasPrefix(trimmed, "#"):
-			out = append(out, lipgloss.NewStyle().Bold(true).Render(strings.TrimSpace(strings.TrimLeft(trimmed, "#"))))
+			out = append(out, boldStyle.Render(strings.TrimSpace(strings.TrimLeft(trimmed, "#"))))
 		default:
-			line = boldText.ReplaceAllStringFunc(line, func(m string) string {
-				return lipgloss.NewStyle().Bold(true).Render(boldText.FindStringSubmatch(m)[1])
-			})
-			out = append(out, inlineCode.ReplaceAllStringFunc(line, func(m string) string {
-				return codeText.Render(inlineCode.FindStringSubmatch(m)[1])
-			}))
+			line = boldText.ReplaceAllString(line, boldStyle.Render("$1"))
+			out = append(out, inlineCode.ReplaceAllString(line, codeText.Render("$1")))
 		}
 	}
 	if inCode {

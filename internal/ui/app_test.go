@@ -34,6 +34,7 @@ type fakeTasks struct {
 	plan   bool
 	ran    *[]core.TaskType
 	memory *[]core.Memory
+	noAI   bool
 }
 
 func (f fakeTasks) Remember(_ context.Context, note string) error {
@@ -53,7 +54,7 @@ func (f fakeTasks) Choice(task core.TaskType) (router.Option, bool) {
 	if task == core.TaskArchitecture {
 		provider, model = "Claude Code", "Claude Opus"
 	}
-	return router.Option{Candidate: router.Candidate{Provider: fakeProvider{provider}, Model: catalog.Model{Name: model}}}, true
+	return router.Option{Candidate: router.Candidate{Provider: fakeProvider{provider}, Model: catalog.Model{Name: model}}}, !f.noAI
 }
 
 func (f fakeTasks) Run(_ context.Context, job *engine.Job, task core.TaskType, out io.Writer) (core.Usage, error) {
@@ -386,5 +387,15 @@ func TestRunningTaskShowsWhatTheAIDoes(t *testing.T) {
 	}
 	if !strings.Contains(view, "     ○ Add the styles") {
 		t.Errorf("the next task must wait:\n%s", view)
+	}
+}
+
+func TestStepWithoutAIUsesTheStepName(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran, noAI: true})
+	submit(a, "make a page")
+
+	if a.running || len(ran) != 0 || !strings.Contains(plain(a.log.String()), "No AI that is on can do the plan or answer step") {
+		t.Errorf("a step with no AI must say so by its name:\n%s", plain(a.log.String()))
 	}
 }

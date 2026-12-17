@@ -25,11 +25,11 @@ type Job struct {
 	reports  map[core.TaskType]string
 }
 
-func (j *Job) TasksLeft() bool { return j.Done < len(j.Tasks) }
-
 func NewJob(request string) *Job {
 	return &Job{Request: request, reports: map[core.TaskType]string{}}
 }
+
+func (j *Job) TasksLeft() bool { return j.Done < len(j.Tasks) }
 
 func (j *Job) finish(task core.TaskType, answer string) {
 	switch task {
@@ -38,8 +38,8 @@ func (j *Job) finish(task core.TaskType, answer string) {
 		j.Plan = strings.TrimSpace(strings.Replace(answer, PlanMarker, "", 1))
 		j.Feedback, j.Tasks, j.Done = "", nil, 0
 		for _, line := range strings.Split(j.Plan, "\n") {
-			if task, ok := strings.CutPrefix(strings.TrimSpace(line), TaskPrefix); ok && strings.TrimSpace(task) != "" {
-				j.Tasks = append(j.Tasks, strings.TrimSpace(task))
+			if name, ok := strings.CutPrefix(strings.TrimSpace(line), TaskPrefix); ok && strings.TrimSpace(name) != "" {
+				j.Tasks = append(j.Tasks, strings.TrimSpace(name))
 			}
 		}
 		if len(j.Tasks) == 0 {

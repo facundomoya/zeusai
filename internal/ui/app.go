@@ -276,7 +276,7 @@ func (a *app) command(prompt string, forgetAsked bool) string {
 func (a *app) step(task core.TaskType) tea.Cmd {
 	choice, ok := a.info.Tasks.Choice(task)
 	if !ok {
-		a.log.WriteString(Error("No AI that is on can do the "+string(task)+" step. Choose one in config.") + "\n")
+		a.log.WriteString(Error("No AI that is on can do the "+stepName(task)+" step. Choose one in config.") + "\n")
 		a.job = nil
 		return nil
 	}

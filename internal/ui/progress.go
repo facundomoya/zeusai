@@ -23,13 +23,12 @@ func (a *app) progress() string {
 			detail = c.Model.Name
 		}
 		r := a.results[task]
-		ran := r.done
 		switch {
 		case a.running && task == a.task:
 			icon = accent.Render(spinner(a.frame))
-		case ran && r.failed:
+		case r.done && r.failed:
 			icon = red.Render("✗")
-		case ran:
+		case r.done:
 			icon, detail = green.Render("✓"), detail+"  "+elapsed(r.took)
 		case a.approving && task == engine.BuildSteps[0]:
 			detail += "  waiting for your OK"
