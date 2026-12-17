@@ -144,7 +144,7 @@ func TestChoiceUsesConfigThenRank(t *testing.T) {
 func TestJobGoesStepByStep(t *testing.T) {
 	var ran, prompts []string
 	ais := map[core.TaskType]fakeAI{
-		core.TaskArchitecture: {id: "planner", answer: "1. Add index.html\nZEUS PLAN", ran: &ran, prompts: &prompts},
+		core.TaskArchitecture: {id: "planner", answer: "1. Add index.html\nTASK: Create the page\nTASK: Add the styles\nZEUS PLAN", ran: &ran, prompts: &prompts},
 		core.TaskImplement:    {id: "coder", answer: "Created index.html", ran: &ran, prompts: &prompts},
 		core.TaskTests:        {id: "tester", answer: "Checked the page, all good", ran: &ran, prompts: &prompts},
 		core.TaskExplain:      {id: "explainer", answer: "Hice una página.", ran: &ran, prompts: &prompts},
@@ -163,30 +163,38 @@ func TestJobGoesStepByStep(t *testing.T) {
 	if _, err := e.Run(ctx, job, core.TaskArchitecture, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if job.Answered || job.Plan != "1. Add index.html" {
-		t.Fatalf("job = %+v, want a plan waiting for approval", job)
+	if job.Answered || !strings.HasPrefix(job.Plan, "1. Add index.html") || strings.Join(job.Tasks, "|") != "Create the page|Add the styles" {
+		t.Fatalf("job = %+v, want a plan with its tasks waiting for approval", job)
 	}
 	for _, task := range BuildSteps {
-		if _, err := e.Run(ctx, job, task, io.Discard); err != nil {
-			t.Fatal(err)
+		for {
+			if _, err := e.Run(ctx, job, task, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if task != core.TaskImplement || !job.TasksLeft() {
+				break
+			}
 		}
 	}
 
-	if strings.Join(ran, " ") != "planner/m coder/m tester/m commands explainer/m" {
+	if strings.Join(ran, " ") != "planner/m coder/m coder/m tester/m commands explainer/m" {
 		t.Errorf("ran %v, want each step done by its own AI, and commands allowed only for tests", ran)
 	}
-	for i, want := range []string{"The approved plan:\n1. Add index.html", "What the implementation step reported:\nCreated index.html", "What the testing step reported:\nChecked the page, all good"} {
+	for i, want := range []string{"Do only this task now: Create the page", "Do only this task now: Add the styles\nThese tasks are already done: Create the page", "What the implementation step reported:\nCreated index.html\nCreated index.html", "What the testing step reported:\nChecked the page, all good"} {
 		if !strings.Contains(prompts[i+1], want) {
-			t.Errorf("step %d prompt is missing %q:\n%s", i+2, want, prompts[i+1])
+			t.Errorf("call %d prompt is missing %q:\n%s", i+2, want, prompts[i+1])
 		}
+	}
+	if !strings.Contains(prompts[1], "The approved plan:\n1. Add index.html") {
+		t.Errorf("the implement step must get the plan:\n%s", prompts[1])
 	}
 	if !strings.Contains(prompts[0], "do not change any files") || strings.Contains(prompts[0], "The approved plan") {
 		t.Errorf("the planning prompt must ask for a plan only:\n%s", prompts[0])
 	}
-	if len(memory.events) != 4 || memory.events[1].TaskType != "implement" || memory.events[1].Prompt != "make a page" {
+	if len(memory.events) != 5 || memory.events[1].TaskType != "implement" || memory.events[1].Prompt != "make a page" {
 		t.Errorf("events = %+v, want one per step with the user's request", memory.events)
 	}
-	if len(memory.memories) != 1 || !strings.Contains(memory.memories[0].Content, "Result: Hice una página.") || memory.memories[0].EventID != 4 {
+	if len(memory.memories) != 1 || !strings.Contains(memory.memories[0].Content, "Result: Hice una página.") || memory.memories[0].EventID != 5 {
 		t.Errorf("memories = %+v, want only the final explanation remembered", memory.memories)
 	}
 }
@@ -384,5 +392,13 @@ func TestSilentAIIsFollowedByTheNext(t *testing.T) {
 
 	if err != nil || len(ran) != 2 || !strings.Contains(out, "AI a could not answer: it finished without saying anything") {
 		t.Errorf("ran %v, out %q, err %v; want the next AI to take over", ran, out, err)
+	}
+}
+
+func TestPlanWithoutTasksIsOneTask(t *testing.T) {
+	job := NewJob("make a page")
+	job.finish(core.TaskArchitecture, "Edit index.html\nZEUS PLAN")
+	if strings.Join(job.Tasks, "|") != "make a page" || !job.TasksLeft() {
+		t.Errorf("tasks = %v, want the whole request as one task", job.Tasks)
 	}
 }

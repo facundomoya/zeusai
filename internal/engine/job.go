@@ -9,6 +9,7 @@ import (
 
 const (
 	PlanMarker   = "ZEUS PLAN"
+	TaskPrefix   = "TASK:"
 	reportLength = 2000
 )
 
@@ -19,19 +20,36 @@ type Job struct {
 	Feedback string
 	Plan     string
 	Answered bool
+	Tasks    []string
+	Done     int
 	reports  map[core.TaskType]string
 }
+
+func (j *Job) TasksLeft() bool { return j.Done < len(j.Tasks) }
 
 func NewJob(request string) *Job {
 	return &Job{Request: request, reports: map[core.TaskType]string{}}
 }
 
 func (j *Job) finish(task core.TaskType, answer string) {
-	j.reports[task] = answer
-	if task == core.TaskArchitecture {
+	switch task {
+	case core.TaskArchitecture:
 		j.Answered = !strings.Contains(answer, PlanMarker)
 		j.Plan = strings.TrimSpace(strings.Replace(answer, PlanMarker, "", 1))
-		j.Feedback = ""
+		j.Feedback, j.Tasks, j.Done = "", nil, 0
+		for _, line := range strings.Split(j.Plan, "\n") {
+			if task, ok := strings.CutPrefix(strings.TrimSpace(line), TaskPrefix); ok && strings.TrimSpace(task) != "" {
+				j.Tasks = append(j.Tasks, strings.TrimSpace(task))
+			}
+		}
+		if len(j.Tasks) == 0 {
+			j.Tasks = []string{j.Request}
+		}
+	case core.TaskImplement:
+		j.reports[task] += answer + "\n"
+		j.Done++
+	default:
+		j.reports[task] = answer
 	}
 }
 
@@ -42,14 +60,19 @@ func (j *Job) prompt(task core.TaskType) string {
 	case core.TaskArchitecture:
 		p := "You are the planning step of Zeus, which hands each step of a request to a different AI. " +
 			"If the request only asks a question and needs no change to the files, answer it. " +
-			"Otherwise do not change any files: reply with a short plan that says what to change, in which files, and how to check it, " +
-			"and end your reply with a line that says exactly: " + PlanMarker + request
+			"Otherwise do not change any files: reply with a short plan that says what to change, in which files, and how to check it. " +
+			"Then split the work into a few small tasks, one per line, each line starting with \"" + TaskPrefix + " \" and a short description in the language of the request. " +
+			"End your reply with a line that says exactly: " + PlanMarker + request
 		if j.Feedback != "" {
 			p += "\n\nYour previous plan:\n" + j.Plan + "\n\nThe user asked for these changes to it:\n" + j.Feedback
 		}
 		return p
 	case core.TaskImplement:
-		return "You are the implementation step of Zeus. Make the change the user asked for, following the approved plan." + request + plan
+		p := "You are the implementation step of Zeus. Make the change the user asked for, following the approved plan. Do only this task now: " + j.Tasks[j.Done]
+		if j.Done > 0 {
+			p += "\nThese tasks are already done: " + strings.Join(j.Tasks[:j.Done], "; ")
+		}
+		return p + request + plan
 	case core.TaskTests:
 		return "You are the testing step of Zeus. Another AI just made the change below. Add or update tests for it, run them, and fix what fails." +
 			request + plan + j.report(core.TaskImplement, "implementation")

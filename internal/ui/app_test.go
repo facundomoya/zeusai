@@ -62,10 +62,13 @@ func (f fakeTasks) Run(_ context.Context, job *engine.Job, task core.TaskType, o
 		return core.Usage{}, f.err
 	}
 	if task == core.TaskArchitecture {
-		job.Answered, job.Plan = !f.plan, "the plan"
+		job.Answered, job.Plan, job.Tasks = !f.plan, "the plan", []string{"Create the page", "Add the styles"}
 	}
 	out.(ports.ActivityWriter).Activity("Reading index.html")
 	_, err := io.WriteString(out, "answer to "+job.Request+" ("+string(task)+")")
+	if task == core.TaskImplement {
+		job.Done++
+	}
 	return core.Usage{InputTokens: 1200, OutputTokens: 80}, err
 }
 
@@ -143,14 +146,14 @@ func TestChangeWaitsForApprovalThenBuilds(t *testing.T) {
 	pressKeys(a, tea.KeyEnter)
 	finish(a)
 
-	want := []core.TaskType{core.TaskArchitecture, core.TaskImplement, core.TaskTests, core.TaskExplain}
+	want := []core.TaskType{core.TaskArchitecture, core.TaskImplement, core.TaskImplement, core.TaskTests, core.TaskExplain}
 	if !slices.Equal(ran, want) || a.approving || a.job != nil {
 		t.Errorf("ran %v, want %v and then nothing pending", ran, want)
 	}
-	view := plain(a.View())
-	for _, want := range []string{"step: implement", "answer to make a page (tests)", "step: explain"} {
-		if !strings.Contains(view, want) {
-			t.Errorf("view is missing %q", want)
+	history := plain(a.log.String())
+	for _, want := range []string{"step: implement  task 1 of 2: Create the page", "task 2 of 2: Add the styles", "answer to make a page (tests)", "step: explain"} {
+		if !strings.Contains(history, want) {
+			t.Errorf("history is missing %q", want)
 		}
 	}
 }
@@ -351,7 +354,7 @@ func TestStepsAreCheckedOffAsTheyFinish(t *testing.T) {
 	finish(a)
 
 	view = plain(a.View())
-	for _, step := range []string{"✓ plan or answer", "✓ implement", "✓ tests", "✓ explain"} {
+	for _, step := range []string{"✓ plan or answer", "✓ implement", "     ✓ Create the page", "     ✓ Add the styles", "✓ tests", "✓ explain"} {
 		if !strings.Contains(view, step) {
 			t.Errorf("the finished list is missing %q:\n%s", step, view)
 		}
@@ -366,5 +369,22 @@ func TestFailedStepIsMarked(t *testing.T) {
 
 	if view := plain(a.View()); !strings.Contains(view, "✗ plan or answer") || a.job != nil {
 		t.Errorf("a failed step must be marked and the request end:\n%s", view)
+	}
+}
+
+func TestRunningTaskShowsWhatTheAIDoes(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran, plan: true})
+	submit(a, "make a page")
+	finish(a)
+	pressKeys(a, tea.KeyEnter)
+	a.Update(<-a.msgs)
+
+	view := plain(a.View())
+	if !strings.Contains(view, "     ⠋ Create the page") || !strings.Contains(view, "         Reading index.html") {
+		t.Errorf("the running task must show what the AI does under it:\n%s", view)
+	}
+	if !strings.Contains(view, "     ○ Add the styles") {
+		t.Errorf("the next task must wait:\n%s", view)
 	}
 }

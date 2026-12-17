@@ -84,6 +84,8 @@ type app struct {
 	quit          bool
 	activity      string
 	results       map[core.TaskType]stepResult
+	taskNames     []string
+	tasksDone     int
 	frame         int
 	cancel        context.CancelFunc
 	msgs          chan tea.Msg
@@ -202,18 +204,25 @@ func (a *app) submit() tea.Cmd {
 		a.approving = false
 		a.job.Feedback = prompt
 	} else {
-		a.job, a.results = engine.NewJob(prompt), map[core.TaskType]stepResult{}
+		a.job, a.results, a.taskNames = engine.NewJob(prompt), map[core.TaskType]stepResult{}, nil
 	}
 	return a.step(core.TaskArchitecture)
 }
 
 func (a *app) next(err error) tea.Cmd {
-	a.results[a.task] = stepResult{took: time.Since(a.started), failed: err != nil}
+	a.taskNames, a.tasksDone = a.job.Tasks, a.job.Done
+	r := a.results[a.task]
+	r.took += time.Since(a.started)
+	r.failed = err != nil
+	r.done = err != nil || a.task != core.TaskImplement || !a.job.TasksLeft()
+	a.results[a.task] = r
 	switch {
 	case a.task == core.TaskArchitecture && a.job.Answered && err == nil:
 		a.job = nil
 	case err != nil:
 		a.finish()
+	case !r.done:
+		return a.step(a.task)
 	case a.task == core.TaskArchitecture:
 		a.approving = true
 		a.log.WriteString("\n" + accent.Render("Press Enter to build this plan, type what to change in it, or press Esc to cancel.") + "\n")
@@ -273,7 +282,11 @@ func (a *app) step(task core.TaskType) tea.Cmd {
 	}
 	a.task = task
 	a.running, a.activity, a.frame, a.started = true, "Thinking", 0, time.Now()
-	fmt.Fprintf(&a.log, "\n%s\n\n", accent.Render(strings.TrimSpace(AnswerHeader(choice.Provider.Name(), choice.Model.Name, task))))
+	header := strings.TrimSpace(AnswerHeader(choice.Provider.Name(), choice.Model.Name, task))
+	if task == core.TaskImplement {
+		header += fmt.Sprintf("  task %d of %d: %s", a.job.Done+1, len(a.job.Tasks), a.job.Tasks[a.job.Done])
+	}
+	fmt.Fprintf(&a.log, "\n%s\n\n", accent.Render(header))
 	a.refresh()
 
 	ctx, cancel := context.WithCancel(a.ctx)

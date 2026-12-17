@@ -40,6 +40,8 @@ func pretty(text string, width int) string {
 		case inCode:
 			code = append(code, line)
 		case trimmed == engine.PlanMarker:
+		case strings.HasPrefix(trimmed, engine.TaskPrefix):
+			out = append(out, " • "+strings.TrimSpace(strings.TrimPrefix(trimmed, engine.TaskPrefix)))
 		case strings.HasPrefix(trimmed, "#"):
 			out = append(out, lipgloss.NewStyle().Bold(true).Render(strings.TrimSpace(strings.TrimLeft(trimmed, "#"))))
 		default:
