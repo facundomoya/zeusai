@@ -1,5 +1,3 @@
-// Package sqlite stores memory, usage and provider state in a single
-// SQLite file. It implements ports.MemoryStore and ports.UsageStore.
 package sqlite
 
 import (
@@ -9,18 +7,16 @@ import (
 	"io/fs"
 	"time"
 
-	_ "modernc.org/sqlite" // pure Go driver: no CGO, one binary on every OS
+	_ "modernc.org/sqlite"
 )
 
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// Store is the SQLite adapter.
 type Store struct {
 	db *sql.DB
 }
 
-// Open opens (or creates) the database at path and applies pending migrations.
 func Open(path string) (*Store, error) {
 	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
@@ -34,13 +30,10 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-// Close closes the database.
 func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// migrate applies, in order, the migrations newer than the schema version
-// stored in PRAGMA user_version. Each one runs in its own transaction.
 func migrate(db *sql.DB) error {
 	files, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {

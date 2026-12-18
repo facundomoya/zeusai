@@ -1,4 +1,3 @@
-// Package apiagent talks directly to official provider APIs for users who only have an API key.
 package apiagent
 
 import (
@@ -14,37 +13,35 @@ import (
 
 var _ ports.Provider = (*Provider)(nil)
 
-// Provider is one official API reached with an API key.
 type Provider struct {
 	id, name string
-	envVar   string // also the key name in the secret store
+	envVar   string
 	access   core.Access
-	url      string // endpoint that lists models: validates a key without spending tokens
+	website  string
+	url      string
 	headers  func(key string) map[string]string
 	secrets  ports.SecretStore
 	client   *http.Client
 }
 
-// All returns the supported APIs. Keys are read from the environment first,
-// then from the secret store.
 func All(secrets ports.SecretStore) []*Provider {
 	bearer := func(key string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + key}
 	}
 	providers := []*Provider{
-		{id: "api-anthropic", name: "Anthropic API", envVar: "ANTHROPIC_API_KEY", access: core.AccessPayPerUse,
+		{id: "api-anthropic", name: "Anthropic API", envVar: "ANTHROPIC_API_KEY", access: core.AccessPayPerUse, website: "platform.claude.com",
 			url: "https://api.anthropic.com/v1/models",
 			headers: func(key string) map[string]string {
 				return map[string]string{"x-api-key": key, "anthropic-version": "2023-06-01"}
 			}},
-		{id: "api-openai", name: "OpenAI API", envVar: "OPENAI_API_KEY", access: core.AccessPayPerUse,
+		{id: "api-openai", name: "OpenAI API", envVar: "OPENAI_API_KEY", access: core.AccessPayPerUse, website: "platform.openai.com",
 			url: "https://api.openai.com/v1/models", headers: bearer},
-		{id: "api-gemini", name: "Gemini API", envVar: "GEMINI_API_KEY", access: core.AccessUnknown,
+		{id: "api-gemini", name: "Gemini API", envVar: "GEMINI_API_KEY", access: core.AccessUnknown, website: "aistudio.google.com",
 			url: "https://generativelanguage.googleapis.com/v1beta/models",
 			headers: func(key string) map[string]string {
 				return map[string]string{"x-goog-api-key": key}
 			}},
-		{id: "api-openrouter", name: "OpenRouter API", envVar: "OPENROUTER_API_KEY", access: core.AccessUnknown,
+		{id: "api-openrouter", name: "OpenRouter API", envVar: "OPENROUTER_API_KEY", access: core.AccessUnknown, website: "openrouter.ai",
 			url: "https://openrouter.ai/api/v1/key", headers: bearer},
 	}
 	for _, p := range providers {
@@ -53,19 +50,14 @@ func All(secrets ports.SecretStore) []*Provider {
 	return providers
 }
 
-// ID returns the provider key.
 func (p *Provider) ID() string { return p.id }
 
-// Name returns the name shown to the user.
 func (p *Provider) Name() string { return p.name }
 
-// Hint tells the user how to provide a key.
-func (p *Provider) Hint() string { return "Set the " + p.envVar + " environment variable" }
+func (p *Provider) Website() string { return p.website }
 
-// DefaultAccess is how this API is usually paid for.
 func (p *Provider) DefaultAccess() core.Access { return p.access }
 
-// Detect finds the API key and checks it against the provider.
 func (p *Provider) Detect(ctx context.Context) (string, error) {
 	key, err := p.key()
 	if err != nil {
@@ -91,7 +83,7 @@ func (p *Provider) Detect(ctx context.Context) (string, error) {
 	switch {
 	case resp.StatusCode < 300:
 		return "", nil
-	case resp.StatusCode == http.StatusBadRequest, // Gemini answers 400 to a bad key
+	case resp.StatusCode == http.StatusBadRequest,
 		resp.StatusCode == http.StatusUnauthorized,
 		resp.StatusCode == http.StatusForbidden:
 		return "", fmt.Errorf("%s: %w", p.id, core.ErrInvalidKey)

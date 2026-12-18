@@ -2,7 +2,6 @@ package core
 
 import "time"
 
-// Outcome is how a task or a provider call ended.
 type Outcome string
 
 const (
@@ -12,7 +11,28 @@ const (
 	OutcomeCancelled Outcome = "cancelled"
 )
 
-// Event records one task. Zeus saves it after every task, always.
+type Usage struct {
+	InputTokens     int
+	OutputTokens    int
+	PremiumRequests int
+	Windows         []PlanWindow
+}
+
+type PlanWindow struct {
+	Provider string
+	Name     string
+	Used     float64
+	ResetAt  time.Time
+}
+
+type UsageTotal struct {
+	Provider        string
+	Tasks           int
+	InputTokens     int
+	OutputTokens    int
+	PremiumRequests int
+}
+
 type Event struct {
 	ID           int64
 	ProjectID    int64
@@ -23,11 +43,11 @@ type Event struct {
 	Model        string
 	Outcome      Outcome
 	Duration     time.Duration
+	Usage        Usage
 	FilesChanged []string
-	Attachments  []string // paths only, never file contents
+	Attachments  []string
 }
 
-// MemoryKind classifies a curated memory.
 type MemoryKind string
 
 const (
@@ -37,17 +57,15 @@ const (
 	MemoryNote       MemoryKind = "note"
 )
 
-// Memory is something worth recalling in later tasks of a project.
 type Memory struct {
 	ID        int64
 	ProjectID int64
 	CreatedAt time.Time
 	Kind      MemoryKind
 	Content   string
-	EventID   int64 // zero when it did not come from a task
+	EventID   int64
 }
 
-// UsageRecord is one call to a provider.
 type UsageRecord struct {
 	CreatedAt time.Time
 	Provider  string

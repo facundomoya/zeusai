@@ -1,9 +1,10 @@
 package core
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
-// Common errors shared by every adapter, so the core reacts the same way
-// no matter which provider or store produced them.
 var (
 	ErrNotFound            = errors.New("not found")
 	ErrNotSignedIn         = errors.New("not signed in")
@@ -12,3 +13,16 @@ var (
 	ErrUnsupported         = errors.New("unsupported")
 	ErrNoProviderAvailable = errors.New("no provider available")
 )
+
+type LimitError struct {
+	ResetAt time.Time
+}
+
+func (e LimitError) Error() string {
+	if e.ResetAt.IsZero() {
+		return ErrLimitReached.Error()
+	}
+	return ErrLimitReached.Error() + " until " + e.ResetAt.Local().Format("Jan 2 15:04")
+}
+
+func (e LimitError) Is(target error) bool { return target == ErrLimitReached }
