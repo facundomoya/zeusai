@@ -48,12 +48,42 @@
   quality: {default: 3, explain: 4}
 
 # Antigravity model names depend on the account ("agy models"), so Zeus uses its default.
+# Antigravity lists the models of the signed-in account ("agy models"). These
+# are rated here; any other model it lists gets the "listed" ratings.
 - provider: antigravity
   id: ""
-  name: default
+  name: listed
   speed: 4
-  cost: 2
+  cost: 1
   quality: {default: 4}
+
+- provider: antigravity
+  id: gemini-4-hydrogen-xhigh
+  name: Gemini 4 Hydrogen XHigh
+  speed: 2
+  cost: 1
+  quality: {default: 5}
+
+- provider: antigravity
+  id: gemini-4-hydrogen-high
+  name: Gemini 4 Hydrogen High
+  speed: 3
+  cost: 1
+  quality: {default: 5}
+
+- provider: antigravity
+  id: gemini-4-hydrogen-medium
+  name: Gemini 4 Hydrogen Medium
+  speed: 4
+  cost: 1
+  quality: {default: 4}
+
+- provider: antigravity
+  id: gemini-4-hydrogen-low
+  name: Gemini 4 Hydrogen Low
+  speed: 5
+  cost: 1
+  quality: {default: 3, explain: 4}
 
 - provider: gemini
   id: pro

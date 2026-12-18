@@ -9,13 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"zeusai/internal/core"
 	"zeusai/internal/engine"
+	"zeusai/internal/ports"
 	"zeusai/internal/router"
 )
 
@@ -26,6 +27,7 @@ type Tasks interface {
 	Remember(ctx context.Context, note string) error
 	Memories(ctx context.Context) ([]core.Memory, error)
 	Forget(ctx context.Context) error
+	Move(dir string) (string, error)
 }
 
 type AppInfo struct {
@@ -33,6 +35,7 @@ type AppInfo struct {
 	Folder    string
 	Providers []ProviderRow
 	Tasks     Tasks
+	Clipboard ports.Clipboard
 }
 
 type ProviderRow struct {
@@ -67,12 +70,14 @@ func (w msgWriter) Write(p []byte) (int, error) {
 
 func (w msgWriter) Activity(text string) { w <- activityMsg(text) }
 
+const maxInputLines = 4
+
 type app struct {
 	ctx    context.Context
 	info   AppInfo
-	input  textinput.Model
+	input  textarea.Model
 	output viewport.Model
-	log    strings.Builder
+	log    history
 
 	width, height int
 	job           *engine.Job
@@ -87,25 +92,39 @@ type app struct {
 	taskNames     []string
 	tasksDone     int
 	frame         int
+	chatting      bool
+	sent          []string
+	recall        int
 	cancel        context.CancelFunc
 	msgs          chan tea.Msg
 }
 
 func newApp(ctx context.Context, info AppInfo) *app {
-	input := textinput.New()
-	input.Prompt = "> "
+	input := textarea.New()
+	input.SetPromptFunc(2, func(line int) string {
+		if line == 0 {
+			return "> "
+		}
+		return "  "
+	})
 	input.Placeholder = "type a task and press Enter"
+	input.ShowLineNumbers = false
+	input.CharLimit = 0
+	input.KeyMap.InsertNewline.SetEnabled(false)
+	input.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	input.FocusedStyle.Placeholder = muted
+	input.SetHeight(1)
 	input.Focus()
 	a := &app{ctx: ctx, info: info, input: input, output: viewport.New(0, 0)}
 	if info.Tasks == nil {
-		a.log.WriteString(noProviderGuide(info.Providers))
+		a.log.note(noProviderGuide(info.Providers))
 	} else {
-		a.log.WriteString(welcome(info.Folder))
+		a.log.note(welcome(info.Folder))
 	}
 	return a
 }
 
-func (a *app) Init() tea.Cmd { return tea.Batch(textinput.Blink, tea.SetWindowTitle("Zeus")) }
+func (a *app) Init() tea.Cmd { return tea.Batch(textarea.Blink, tea.SetWindowTitle("Zeus")) }
 
 func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -126,7 +145,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.cancel()
 			case a.approving:
 				a.approving, a.job = false, nil
-				a.log.WriteString(muted.Render("Plan cancelled.") + "\n")
+				a.log.note(muted.Render("Plan cancelled."))
 				a.refresh()
 			default:
 				return a, tea.Quit
@@ -135,10 +154,10 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyEnter:
 			return a, a.submit()
 		case tea.KeyUp:
-			a.output.ScrollUp(1)
+			a.recallSent(-1)
 			return a, nil
 		case tea.KeyDown:
-			a.output.ScrollDown(1)
+			a.recallSent(1)
 			return a, nil
 		case tea.KeyPgUp, tea.KeyPgDown:
 			var cmd tea.Cmd
@@ -150,7 +169,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.output, cmd = a.output.Update(msg)
 		return a, cmd
 	case chunkMsg:
-		a.log.WriteString(string(msg))
+		a.log.write(string(msg))
 		a.refresh()
 		return a, wait(a.msgs)
 	case activityMsg:
@@ -161,9 +180,9 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.running = false
 		a.cancel()
 		if msg.err != nil {
-			a.log.WriteString("\n" + Error(msg.err.Error()))
+			a.log.note(Error(msg.err.Error()))
 		}
-		a.log.WriteString("\n" + muted.Render(usageLine(time.Since(a.started), msg.usage)) + "\n")
+		a.log.note(muted.Render(usageLine(time.Since(a.started), msg.usage)))
 		cmd := a.next(msg.err)
 		a.refresh()
 		return a, cmd
@@ -177,7 +196,28 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	a.input, cmd = a.input.Update(msg)
+	a.fitInput()
 	return a, cmd
+}
+
+func (a *app) fitInput() {
+	if lines := min(max(a.input.LineInfo().Height, 1), maxInputLines); lines != a.input.Height() {
+		a.input.SetHeight(lines)
+		a.layout()
+	}
+}
+
+func (a *app) recallSent(step int) {
+	i := a.recall + step
+	if i < 0 || i > len(a.sent) {
+		return
+	}
+	a.recall = i
+	a.input.Reset()
+	if i < len(a.sent) {
+		a.input.InsertString(a.sent[i])
+	}
+	a.fitInput()
 }
 
 func (a *app) submit() tea.Cmd {
@@ -185,19 +225,30 @@ func (a *app) submit() tea.Cmd {
 	if a.running || a.info.Tasks == nil || (prompt == "" && !a.approving) {
 		return nil
 	}
-	a.input.SetValue("")
+	a.input.Reset()
+	a.input.SetHeight(1)
+	if prompt != "" && (len(a.sent) == 0 || a.sent[len(a.sent)-1] != prompt) {
+		a.sent = append(a.sent, prompt)
+	}
+	a.recall = len(a.sent)
 	a.output.GotoBottom()
+	if !a.chatting {
+		a.chatting = true
+		a.layout()
+	}
 	defer a.refresh()
 	if prompt == "" {
 		a.approving = false
 		return a.step(engine.BuildSteps[0])
 	}
-	a.log.WriteString("\n> " + prompt + "\n")
+	a.log.add(yours, "", prompt)
 
 	forgetAsked := a.forgetAsked
 	a.forgetAsked = false
 	if strings.HasPrefix(prompt, "/") {
-		a.log.WriteString(a.command(prompt, forgetAsked))
+		if reply := a.command(prompt, forgetAsked); reply != "" {
+			a.log.note(strings.TrimRight(reply, "\n"))
+		}
 		return nil
 	}
 	if a.approving {
@@ -225,7 +276,7 @@ func (a *app) next(err error) tea.Cmd {
 		return a.step(a.task)
 	case a.task == core.TaskArchitecture:
 		a.approving = true
-		a.log.WriteString("\n" + accent.Render("Press Enter to build this plan, type what to change in it, or press Esc to cancel.") + "\n")
+		a.log.note(accent.Render("Press Enter to build this plan, type what to change in it, or press Esc to cancel."))
 	default:
 		if i := slices.Index(engine.BuildSteps, a.task); i+1 < len(engine.BuildSteps) {
 			return a.step(engine.BuildSteps[i+1])
@@ -236,7 +287,7 @@ func (a *app) next(err error) tea.Cmd {
 }
 
 func (a *app) finish() {
-	a.log.WriteString("\n" + a.progress())
+	a.log.note(strings.TrimRight(a.progress(), "\n"))
 	a.job = nil
 }
 
@@ -266,17 +317,38 @@ func (a *app) command(prompt string, forgetAsked bool) string {
 			return Error(err.Error()) + "\n"
 		}
 		return green.Render("Zeus forgot everything about "+filepath.Base(a.info.Folder)+".") + "\n"
+	case name == "/copy":
+		text := a.log.lastAnswer()
+		if text == "" || a.info.Clipboard == nil {
+			return Error("There is no answer to copy yet.") + "\n"
+		}
+		if err := a.info.Clipboard.Copy(text); err != nil {
+			return Error(err.Error()) + "\n"
+		}
+		return green.Render("Copied the last answer. Paste it anywhere with Ctrl+V.") + "\n"
+	case name == "/clear":
+		a.log = nil
+		return ""
+	case name == "/move" && a.job != nil:
+		return Error("Build or cancel the plan first, then move.") + "\n"
+	case name == "/move" && arg != "":
+		dir, err := a.info.Tasks.Move(strings.Trim(arg, `"'`))
+		if err != nil {
+			return Error(err.Error()) + "\n"
+		}
+		a.info.Folder = dir
+		return green.Render("Now working in "+filepath.Base(dir)+"  "+dir) + "\n"
 	case name == "/forget":
 		a.forgetAsked = true
 		return accent.Render("This deletes everything Zeus remembers about "+filepath.Base(a.info.Folder)+". Type /forget again to confirm.") + "\n"
 	}
-	return Error("Unknown command. Use /usage, /memory, /remember <note> or /forget, or press Esc to go back to init and config.") + "\n"
+	return Error("Unknown command. Press Esc and open help to see the commands.") + "\n"
 }
 
 func (a *app) step(task core.TaskType) tea.Cmd {
 	choice, ok := a.info.Tasks.Choice(task)
 	if !ok {
-		a.log.WriteString(Error("No AI that is on can do the "+stepName(task)+" step. Choose one in config.") + "\n")
+		a.log.note(Error("No AI that is on can do the " + stepName(task) + " step. Choose one in config."))
 		a.job = nil
 		return nil
 	}
@@ -286,7 +358,7 @@ func (a *app) step(task core.TaskType) tea.Cmd {
 	if task == core.TaskImplement {
 		header += fmt.Sprintf("  task %d of %d: %s", a.job.Done+1, len(a.job.Tasks), a.job.Tasks[a.job.Done])
 	}
-	fmt.Fprintf(&a.log, "\n%s\n\n", accent.Render(header))
+	a.log.add(answer, header, "")
 	a.refresh()
 
 	ctx, cancel := context.WithCancel(a.ctx)
@@ -308,10 +380,9 @@ func tick() tea.Cmd {
 }
 
 func (a *app) layout() {
-	inner := a.width - 4
-	a.input.Width = inner - 2
+	a.input.SetWidth(a.width - 6)
 	a.output.Width = a.width - 2
-	used := lipgloss.Height(a.header()) + 3 + 1
+	used := lipgloss.Height(a.header()) + a.input.Height() + 2 + 1
 	if p := a.providers(); p != "" {
 		used += lipgloss.Height(p)
 	}
@@ -321,7 +392,7 @@ func (a *app) layout() {
 
 func (a *app) refresh() {
 	atBottom := a.output.AtBottom()
-	content := pretty(a.log.String(), a.output.Width-4)
+	content := a.log.render(a.output.Width - 2)
 	if a.job != nil {
 		content = strings.TrimRight(content, "\n") + "\n\n" + a.progress()
 	}
@@ -332,6 +403,16 @@ func (a *app) refresh() {
 }
 
 func (a *app) header() string {
+	if a.chatting {
+		ready := 0
+		for _, p := range a.info.Providers {
+			if p.State.Status == core.StatusReady {
+				ready++
+			}
+		}
+		line := accent.Bold(true).Render("ZEUS") + "  " + accent.Render(filepath.Base(a.info.Folder)) + muted.Render("  "+a.info.Folder+"  ·  ") + green.Render(plural(ready, "AI")+" ready")
+		return box.Width(a.width - 2).Render(line)
+	}
 	info := muted.Render("AI task router  ") + a.info.Version
 	project := muted.Render("project ") + accent.Render(filepath.Base(a.info.Folder)) + muted.Render("  "+a.info.Folder)
 	content := lipgloss.JoinVertical(lipgloss.Center, accent.Render(strings.Trim(Logo, "\n")), "", info, project)
@@ -339,6 +420,9 @@ func (a *app) header() string {
 }
 
 func (a *app) providers() string {
+	if a.chatting {
+		return ""
+	}
 	var lines []string
 	for _, p := range a.info.Providers {
 		if p.State.Status == core.StatusReady || p.State.Status == core.StatusLimitReached {
@@ -362,14 +446,13 @@ func (a *app) View() string {
 	parts = append(parts,
 		a.output.View(),
 		box.Width(a.width-2).Render(a.input.View()),
-		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
+		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "earlier messages", "PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 func welcome(folder string) string {
 	var b strings.Builder
 	b.WriteString("Type what you want done in " + filepath.Base(folder) + " and press Enter.\n")
-	b.WriteString(muted.Render("Commands: ") + "/usage" + muted.Render(" what you used · ") + "/memory" + muted.Render(" what Zeus remembers") + "\n")
 	b.WriteString(muted.Render("Each request goes step by step: one AI plans it, you approve the plan, and the AIs chosen in config build it, test it and explain it.") + "\n")
 	return b.String()
 }

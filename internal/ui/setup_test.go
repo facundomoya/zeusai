@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -65,7 +66,7 @@ func TestSetupKeysChangeTheSelectedLine(t *testing.T) {
 		t.Fatal("changing a line must not save")
 	}
 
-	m = press(m, down, enter)
+	m = press(m, down, down, enter)
 	if m.saved || !strings.Contains(m.View(), "Save these settings?") {
 		t.Fatal("enter on Save must ask first")
 	}
@@ -136,10 +137,10 @@ func TestSetupView(t *testing.T) {
 
 func TestSetupWithNoAI(t *testing.T) {
 	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, []TaskRow{{Type: core.TaskImplement}})
-	m = press(m, enter, enter)
+	m = press(m, down, enter, enter)
 
 	if !strings.Contains(m.View(), "No AI found yet") || strings.Contains(m.View(), "Who does each task") || !m.saved {
-		t.Error("with no AI ready, only Save is left to choose")
+		t.Error("with no AI ready, only sound and Save are left to choose")
 	}
 }
 
@@ -149,5 +150,45 @@ func TestSetupNamesTheFirstStepLikeTheMainScreen(t *testing.T) {
 	view := plain(press(m, down).View())
 	if !strings.Contains(view, "plan or answer   Sonnet") || !strings.Contains(view, "plan or answer: the first step of every request") || strings.Contains(view, "architecture") {
 		t.Errorf("config must call the first step plan or answer:\n%s", view)
+	}
+}
+
+type fakeSound struct{ played *[]string }
+
+func (f fakeSound) Click()   { *f.played = append(*f.played, "click") }
+func (f fakeSound) Confirm() { *f.played = append(*f.played, "confirm") }
+
+func playAll(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if msg := reflect.ValueOf(cmd()); msg.Kind() == reflect.Slice {
+		for i := range msg.Len() {
+			playAll(msg.Index(i).Interface().(tea.Cmd))
+		}
+	}
+}
+
+func TestSetupSoundsAndTheirSwitch(t *testing.T) {
+	var played []string
+	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, nil)
+	m.soundOn, m.sound = true, fakeSound{&played}
+
+	for _, k := range []tea.KeyMsg{down, {Type: tea.KeyUp}, right} {
+		next, cmd := m.Update(k)
+		m = next.(setupModel)
+		playAll(cmd)
+	}
+	if strings.Join(played, " ") != "click click" || m.soundOn {
+		t.Fatalf("played %v, sound on %v; want a click for each move and Right turning sound off silently", played, m.soundOn)
+	}
+	if !strings.Contains(plain(m.View()), "Sound            off") {
+		t.Errorf("the sound line must say off:\n%s", plain(m.View()))
+	}
+	next, cmd := m.Update(enter)
+	m = next.(setupModel)
+	playAll(cmd)
+	if !m.soundOn || played[len(played)-1] != "confirm" {
+		t.Errorf("Enter must turn sound back on and confirm; played %v", played)
 	}
 }

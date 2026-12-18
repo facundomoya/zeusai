@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,9 +19,13 @@ import (
 type fakeMemory struct {
 	events   []core.Event
 	memories []core.Memory
+	dirs     []string
 }
 
-func (f *fakeMemory) ProjectID(context.Context, string) (int64, error) { return 7, nil }
+func (f *fakeMemory) ProjectID(_ context.Context, dir string) (int64, error) {
+	f.dirs = append(f.dirs, dir)
+	return 7, nil
+}
 func (f *fakeMemory) AddEvent(_ context.Context, e core.Event) (int64, error) {
 	f.events = append(f.events, e)
 	return int64(len(f.events)), nil
@@ -400,5 +406,28 @@ func TestPlanWithoutTasksIsOneTask(t *testing.T) {
 	job.finish(core.TaskArchitecture, "Edit index.html\nZEUS PLAN")
 	if strings.Join(job.Tasks, "|") != "make a page" || !job.TasksLeft() {
 		t.Errorf("tasks = %v, want the whole request as one task", job.Tasks)
+	}
+}
+
+func TestMoveChangesTheProject(t *testing.T) {
+	t.Chdir(t.TempDir())
+	target := t.TempDir()
+	memory := &fakeMemory{}
+	e := newEngine(memory, &fakeStates{})
+
+	dir, err := e.Move(target)
+	if err != nil || dir != target || e.dir != target {
+		t.Fatalf("move gave %q, %v; want %q", dir, err, target)
+	}
+	if now, _ := os.Getwd(); now != target {
+		t.Errorf("the AIs would work in %q, want %q", now, target)
+	}
+	e.Remember(context.Background(), "Use tabs.")
+	if memory.dirs[len(memory.dirs)-1] != target {
+		t.Errorf("memory used %v, want the new folder", memory.dirs)
+	}
+
+	if _, err := e.Move(filepath.Join(target, "missing")); err == nil || e.dir != target {
+		t.Errorf("a missing folder must fail and keep %q, got %q, %v", target, e.dir, err)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +41,18 @@ type Engine struct {
 
 func New(memory ports.MemoryStore, states ports.UsageStore, dir string, candidates []router.Candidate, tasks map[core.TaskType]core.Assignment) *Engine {
 	return &Engine{memory: memory, states: states, dir: dir, candidates: candidates, tasks: tasks, limited: map[string]time.Time{}}
+}
+
+func (e *Engine) Move(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chdir(dir); err != nil {
+		return "", fmt.Errorf("could not open the folder %s", dir)
+	}
+	e.dir = dir
+	return dir, nil
 }
 
 func (e *Engine) options(task core.TaskType) []router.Option {

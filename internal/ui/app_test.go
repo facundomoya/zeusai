@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"zeusai/internal/catalog"
@@ -73,6 +74,13 @@ func (f fakeTasks) Run(_ context.Context, job *engine.Job, task core.TaskType, o
 	return core.Usage{InputTokens: 1200, OutputTokens: 80}, err
 }
 
+func (f fakeTasks) Move(dir string) (string, error) {
+	if dir == `C:\missing` {
+		return "", errors.New("could not open the folder C:\\missing")
+	}
+	return dir, nil
+}
+
 func (f fakeTasks) Usage(context.Context) (engine.Report, error) {
 	return engine.Report{
 		Today:   []core.UsageTotal{{Provider: "claude", Tasks: 2, InputTokens: 150, OutputTokens: 15}},
@@ -121,7 +129,7 @@ func TestQuestionIsAnsweredInOneStep(t *testing.T) {
 		t.Errorf("ran %v; a question must be answered by the planning step alone", ran)
 	}
 	view := plain(a.View())
-	for _, want := range []string{"███████╗", "AI task router  0.1.0-dev", `project shop  C:\projects\shop`, "Type what you want done in shop", "> explain the project", "Claude Code  model: Claude Opus  step: plan or answer", "answer to explain the project (architecture)", "Claude Code"} {
+	for _, want := range []string{`ZEUS  shop  C:\projects\shop  ·  1 AI ready`, "Type what you want done in shop", "▌ You", "▌ explain the project", "▌ Zeus", "▌ Claude Code · Claude Opus · plan or answer", "▌ answer to explain the project (architecture)"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -151,8 +159,8 @@ func TestChangeWaitsForApprovalThenBuilds(t *testing.T) {
 	if !slices.Equal(ran, want) || a.approving || a.job != nil {
 		t.Errorf("ran %v, want %v and then nothing pending", ran, want)
 	}
-	history := plain(a.log.String())
-	for _, want := range []string{"step: implement  task 1 of 2: Create the page", "task 2 of 2: Add the styles", "answer to make a page (tests)", "step: explain"} {
+	history := plain(a.log.render(100))
+	for _, want := range []string{"implement  task 1 of 2: Create the page", "task 2 of 2: Add the styles", "answer to make a page (tests)", "Copilot · explain"} {
 		if !strings.Contains(history, want) {
 			t.Errorf("history is missing %q", want)
 		}
@@ -198,7 +206,7 @@ func TestWelcomeTellsWhatToDo(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran})
 	view := plain(a.View())
-	for _, want := range []string{"Type what you want done in shop", "Commands: /usage what you used", "you approve the plan"} {
+	for _, want := range []string{"Type what you want done in shop", "you approve the plan"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("welcome is missing %q", want)
 		}
@@ -260,14 +268,14 @@ func TestScrollingUpStaysWhileOutputArrives(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran})
 	for range 30 {
-		a.log.WriteString("line\n")
+		a.log.note("line")
 	}
 	a.refresh()
 
-	pressKeys(a, tea.KeyUp, tea.KeyUp)
+	pressKeys(a, tea.KeyPgUp)
 	offset := a.output.YOffset
 	a.Update(tickMsg{})
-	a.log.WriteString("more output\n")
+	a.log.note("more output")
 	a.refresh()
 
 	if a.output.YOffset != offset {
@@ -395,7 +403,155 @@ func TestStepWithoutAIUsesTheStepName(t *testing.T) {
 	a := testApp(fakeTasks{ran: &ran, noAI: true})
 	submit(a, "make a page")
 
-	if a.running || len(ran) != 0 || !strings.Contains(plain(a.log.String()), "No AI that is on can do the plan or answer step") {
-		t.Errorf("a step with no AI must say so by its name:\n%s", plain(a.log.String()))
+	if a.running || len(ran) != 0 || !strings.Contains(plain(a.log.render(100)), "No AI that is on can do the plan or answer step") {
+		t.Errorf("a step with no AI must say so by its name:\n%s", plain(a.log.render(100)))
+	}
+}
+
+func TestMoveChangesTheProject(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	submit(a, `/move "C:\Users\facu\my site"`)
+
+	view := plain(a.View())
+	if a.info.Folder != `C:\Users\facu\my site` || !strings.Contains(view, "Now working in my site") || !strings.Contains(view, "ZEUS  my site") || len(ran) != 0 {
+		t.Errorf("folder %q; the header and the log must show the new project:\n%s", a.info.Folder, view)
+	}
+
+	submit(a, `/move C:\missing`)
+	if a.info.Folder != `C:\Users\facu\my site` || !strings.Contains(plain(a.View()), "could not open the folder") {
+		t.Error("a missing folder must keep the project and say why")
+	}
+}
+
+func TestMoveWaitsForThePlan(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran, plan: true})
+	submit(a, "make a page")
+	finish(a)
+	submit(a, `/move C:\other`)
+
+	if a.info.Folder == `C:\other` || !strings.Contains(plain(a.View()), "Build or cancel the plan first") {
+		t.Error("moving must wait until the plan is built or cancelled")
+	}
+}
+
+func TestClearCleansTheScreen(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	submit(a, "explain the project")
+	finish(a)
+	submit(a, "/clear")
+
+	view := plain(a.View())
+	if strings.Contains(view, "answer to explain the project") || strings.Contains(view, "/clear") || !strings.Contains(view, "ZEUS  shop") {
+		t.Errorf("clear must empty the answers and keep the header:\n%s", view)
+	}
+}
+
+func TestHeaderIsBigUntilTheFirstRequest(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	if view := plain(a.View()); !strings.Contains(view, "███████╗") || !strings.Contains(view, "AI task router  0.1.0-dev") {
+		t.Errorf("before any request the big logo must show:\n%s", view)
+	}
+	submit(a, "/usage")
+	if view := plain(a.View()); strings.Contains(view, "███████╗") || !strings.Contains(view, "ZEUS  shop") {
+		t.Errorf("after the first request the header must be one line:\n%s", view)
+	}
+}
+
+func TestInputGrowsUpToFourLines(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	height := lipgloss.Height(a.View())
+	for _, r := range strings.Repeat("palabra ", 30) {
+		a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if a.input.Height() != 3 || lipgloss.Height(a.View()) != height {
+		t.Errorf("input is %d lines, screen %d tall (was %d); want 3 lines and the same screen height", a.input.Height(), lipgloss.Height(a.View()), height)
+	}
+	for _, r := range strings.Repeat("palabra ", 60) {
+		a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if a.input.Height() != maxInputLines || lipgloss.Height(a.View()) != height {
+		t.Errorf("input is %d lines, want at most %d with the screen the same height", a.input.Height(), maxInputLines)
+	}
+	submit(a, "")
+	if a.input.Height() != 1 {
+		t.Error("after sending, the input must go back to one line")
+	}
+}
+
+func TestLongMessageKeepsItsBar(t *testing.T) {
+	var h history
+	h.add(yours, "", strings.Repeat("palabra ", 40))
+	for _, line := range strings.Split(plain(h.render(60)), "\n") {
+		if !strings.HasPrefix(line, "▌ ") || len([]rune(line)) > 60 {
+			t.Errorf("line %q must keep the bar and fit in 60", line)
+		}
+	}
+}
+
+func TestZeusNamesTheAnswerOnceAboveEveryAI(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran, plan: true})
+	submit(a, "make a page")
+	finish(a)
+	pressKeys(a, tea.KeyEnter)
+	finish(a)
+
+	history := plain(a.log.render(100))
+	if strings.Count(history, "▌ Zeus") != 1 || strings.Count(history, "▌ You") != 1 {
+		t.Errorf("one request must show You once and Zeus once:\n%s", history)
+	}
+	for _, ai := range []string{"▌ Claude Code · Claude Opus · plan or answer", "▌ Copilot CLI · Copilot · implement", "▌ Copilot CLI · Copilot · tests", "▌ Copilot CLI · Copilot · explain"} {
+		if !strings.Contains(history, ai) {
+			t.Errorf("missing %q:\n%s", ai, history)
+		}
+	}
+}
+
+func TestUpBringsBackEarlierMessages(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	submit(a, "/usage")
+	submit(a, "/clear")
+
+	pressKeys(a, tea.KeyUp)
+	if a.input.Value() != "/clear" {
+		t.Errorf("Up gave %q, want the last message", a.input.Value())
+	}
+	pressKeys(a, tea.KeyUp, tea.KeyUp)
+	if a.input.Value() != "/usage" {
+		t.Errorf("Up again gave %q, want the first message and to stop there", a.input.Value())
+	}
+	pressKeys(a, tea.KeyDown, tea.KeyDown)
+	if a.input.Value() != "" {
+		t.Errorf("Down past the last gave %q, want an empty box", a.input.Value())
+	}
+}
+
+type fakeClipboard struct{ text *string }
+
+func (f fakeClipboard) Copy(text string) error {
+	*f.text = text
+	return nil
+}
+
+func TestCopyTakesTheLastAnswer(t *testing.T) {
+	var ran []core.TaskType
+	var copied string
+	a := testApp(fakeTasks{ran: &ran})
+	a.info.Clipboard = fakeClipboard{&copied}
+	submit(a, "/copy")
+	if copied != "" || !strings.Contains(plain(a.View()), "There is no answer to copy yet") {
+		t.Error("with no answer, copy must say so")
+	}
+	submit(a, "explain the project")
+	finish(a)
+	submit(a, "/copy")
+	if copied != "answer to explain the project (architecture)" || !strings.Contains(plain(a.View()), "Copied the last answer") {
+		t.Errorf("copied %q, want the answer text alone", copied)
 	}
 }

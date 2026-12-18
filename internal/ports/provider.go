@@ -25,6 +25,15 @@ type ActivityWriter interface {
 	Activity(text string)
 }
 
+type Clipboard interface {
+	Copy(text string) error
+}
+
+type SoundPlayer interface {
+	Click()
+	Confirm()
+}
+
 type ModelLister interface {
 	Models(ctx context.Context) ([]string, error)
 }

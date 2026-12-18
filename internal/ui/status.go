@@ -62,3 +62,10 @@ func words(s string) string {
 func Error(msg string) string {
 	return red.Render(" " + msg)
 }
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}

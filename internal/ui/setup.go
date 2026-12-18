@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"zeusai/internal/core"
+	"zeusai/internal/ports"
 )
 
 type SetupRow struct {
@@ -49,17 +50,20 @@ const (
 type SetupResult struct {
 	Ready       []SetupRow
 	Tasks       []TaskRow
+	Sound       bool
 	Saved       bool
 	SearchAgain bool
 }
 
-func RunSetup(rows []SetupRow, tasks []TaskRow) (SetupResult, error) {
-	final, err := tea.NewProgram(newSetup(rows, tasks), tea.WithAltScreen()).Run()
+func RunSetup(rows []SetupRow, tasks []TaskRow, soundOn bool, sound ports.SoundPlayer) (SetupResult, error) {
+	m := newSetup(rows, tasks)
+	m.soundOn, m.sound = soundOn, sound
+	final, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	if err != nil {
 		return SetupResult{}, fmt.Errorf("setup screen: %w", err)
 	}
-	m := final.(setupModel)
-	return SetupResult{Ready: m.ready, Tasks: m.tasks, Saved: m.saved, SearchAgain: m.searchAgain}, nil
+	m = final.(setupModel)
+	return SetupResult{Ready: m.ready, Tasks: m.tasks, Sound: m.soundOn, Saved: m.saved, SearchAgain: m.searchAgain}, nil
 }
 
 type setupModel struct {
@@ -71,6 +75,8 @@ type setupModel struct {
 	changed        bool
 	ask            question
 	yes            bool
+	soundOn        bool
+	sound          ports.SoundPlayer
 }
 
 func newSetup(rows []SetupRow, tasks []TaskRow) setupModel {
@@ -89,7 +95,16 @@ func newSetup(rows []SetupRow, tasks []TaskRow) setupModel {
 	return m
 }
 
-func (m setupModel) saveLine() int { return len(m.ready) + len(m.tasks) }
+func (m setupModel) soundLine() int { return len(m.ready) + len(m.tasks) }
+
+func (m setupModel) saveLine() int { return m.soundLine() + 1 }
+
+func (m setupModel) player() ports.SoundPlayer {
+	if !m.soundOn {
+		return nil
+	}
+	return m.sound
+}
 
 func (m setupModel) searchLine() int { return m.saveLine() + 1 }
 
@@ -106,25 +121,32 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "up", "k":
 		m.cursor = max(m.cursor-1, 0)
+		return m, click(m.player())
 	case "down", "j":
 		m.cursor = min(m.cursor+1, m.searchLine())
+		return m, click(m.player())
 	case "enter", " ":
 		switch {
+		case m.cursor == m.soundLine():
+			m.soundOn, m.changed = !m.soundOn, true
 		case m.cursor == m.saveLine():
 			m.ask, m.yes = askSave, true
 		case m.cursor == m.searchLine():
 			m.searchAgain = true
-			return m, tea.Quit
+			return m, tea.Sequence(confirm(m.player()), tea.Quit)
 		case m.cursor < len(m.ready):
 			row := &m.ready[m.cursor]
 			row.Enabled = !row.Enabled
 			m.fixTasks()
 			m.changed = true
 		}
+		return m, confirm(m.player())
 	case "right", "tab":
 		m.change(1)
+		return m, click(m.player())
 	case "left", "shift+tab":
 		m.change(-1)
+		return m, click(m.player())
 	case "esc":
 		if m.changed {
 			m.ask, m.yes = askLeave, false
@@ -141,7 +163,7 @@ func (m setupModel) answer(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "left", "right", "tab", "up", "down":
 		m.yes = !m.yes
-		return m, nil
+		return m, click(m.player())
 	case "y":
 		m.yes = true
 	case "n", "esc":
@@ -155,10 +177,10 @@ func (m setupModel) answer(key string) (tea.Model, tea.Cmd) {
 	ask := m.ask
 	m.ask = noQuestion
 	if !m.yes {
-		return m, nil
+		return m, confirm(m.player())
 	}
 	m.saved = ask == askSave
-	return m, tea.Quit
+	return m, tea.Sequence(confirm(m.player()), tea.Quit)
 }
 
 func (m setupModel) access(id string) core.Access {
@@ -198,8 +220,10 @@ func (m *setupModel) change(step int) {
 	case m.cursor < len(m.ready):
 		row := &m.ready[m.cursor]
 		row.Access = cycle(accessOrder, row.Access, step)
-	case m.cursor < m.saveLine():
+	case m.cursor < m.soundLine():
 		m.nextChoice(&m.tasks[m.cursor-len(m.ready)], step)
+	case m.cursor == m.soundLine():
+		m.soundOn = !m.soundOn
 	default:
 		return
 	}
@@ -273,6 +297,12 @@ func (m setupModel) View() string {
 	if t := m.cursor - len(m.ready); t >= 0 && t < len(m.tasks) {
 		b.WriteString("   " + muted.Render(stepName(m.tasks[t].Type)+": "+taskHelp[m.tasks[t].Type]) + "\n")
 	}
+	sound := red.Render("off")
+	if m.soundOn {
+		sound = green.Render("on")
+	}
+	b.WriteString("\n")
+	line(m.soundLine(), fmt.Sprintf("%-16s %s", "Sound", sound))
 	b.WriteString("\n")
 	line(m.saveLine(), "Save")
 	line(m.searchLine(), "Search for AIs again "+muted.Render("(unsaved changes are lost)"))
@@ -287,7 +317,7 @@ func (m setupModel) View() string {
 		b.WriteString("\n" + m.questionBox() + "\n")
 		return b.String()
 	}
-	b.WriteString("\n" + keyHelp("Up/Down", "move", "Left/Right", "change model or plan type", "Enter", "turn AI on or off, or save", "Esc", "cancel") + "\n")
+	b.WriteString("\n" + keyHelp("Up/Down", "move", "Left/Right", "change model or plan type", "Enter", "turn AI or sound on or off, or save", "Esc", "cancel") + "\n")
 	return b.String()
 }
 

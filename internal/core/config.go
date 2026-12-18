@@ -3,6 +3,7 @@ package core
 type Config struct {
 	Providers map[string]ProviderConfig `yaml:"providers,omitempty"`
 	Tasks     map[TaskType]Assignment   `yaml:"tasks,omitempty"`
+	SoundOff  bool                      `yaml:"sound_off,omitempty"`
 }
 
 type ProviderConfig struct {

@@ -28,7 +28,7 @@ func stepName(task core.TaskType) string {
 }
 
 func AnswerHeader(provider, model string, task core.TaskType) string {
-	return fmt.Sprintf(" %s  model: %s  step: %s", provider, model, stepName(task))
+	return fmt.Sprintf(" %s · %s · %s", provider, model, stepName(task))
 }
 
 func usageLine(took time.Duration, u core.Usage) string {

@@ -50,3 +50,18 @@ func TestWithListed(t *testing.T) {
 		t.Error("a model the catalog rates must keep its own entry")
 	}
 }
+
+func TestWithListedDropsModelsTheAccountDoesNotHave(t *testing.T) {
+	models := []Model{
+		{Provider: "antigravity", Name: "listed"},
+		{Provider: "antigravity", ID: "gemini-4-hydrogen-low", Name: "Gemini 4 Hydrogen Low"},
+		{Provider: "antigravity", ID: "gemini-4-hydrogen-xhigh", Name: "Gemini 4 Hydrogen XHigh"},
+		{Provider: "claude", ID: "sonnet"},
+	}
+
+	got := WithListed(models, "antigravity", []string{"gemini-4-hydrogen-low"})
+
+	if len(got) != 2 || got[0].ID != "gemini-4-hydrogen-low" || got[1].ID != "sonnet" {
+		t.Errorf("got %+v, want only the listed model and other providers' models", got)
+	}
+}
