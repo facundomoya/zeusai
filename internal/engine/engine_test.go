@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,10 +102,13 @@ func (f fakeAI) DefaultAccess() core.Access { return core.AccessUnknown }
 func (f fakeAI) Detect(context.Context) (string, error) {
 	return "", nil
 }
-func (f fakeAI) Run(_ context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
+func (f fakeAI) Run(_ context.Context, prompt, model string, opts core.RunOptions, out io.Writer) (core.Usage, error) {
 	*f.ran = append(*f.ran, f.id+"/"+model)
-	if commands {
+	if opts.Commands {
 		*f.ran = append(*f.ran, "commands")
+	}
+	for _, file := range opts.Files {
+		*f.ran = append(*f.ran, "file "+filepath.Base(file))
 	}
 	if f.prompts != nil {
 		*f.prompts = append(*f.prompts, prompt)
@@ -112,6 +116,10 @@ func (f fakeAI) Run(_ context.Context, prompt, model string, commands bool, out 
 	io.WriteString(out, f.answer)
 	return core.Usage{InputTokens: 100, OutputTokens: 20, Windows: f.windows}, f.err
 }
+
+type seeingAI struct{ fakeAI }
+
+func (seeingAI) Reads(core.FileKind) bool { return true }
 
 func candidate(ai fakeAI, model string, quality int) router.Candidate {
 	return router.Candidate{Provider: ai, Runner: ai, Model: catalog.Model{
@@ -429,5 +437,66 @@ func TestMoveChangesTheProject(t *testing.T) {
 
 	if _, err := e.Move(filepath.Join(target, "missing")); err == nil || e.dir != target {
 		t.Errorf("a missing folder must fail and keep %q, got %q, %v", target, e.dir, err)
+	}
+}
+
+func TestJobFindsAttachedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"design.png", "my notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := New(&fakeMemory{}, &fakeStates{}, dir, nil, nil)
+
+	job, err := e.Job(`@design.png build this screen @"my notes.txt"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(dir, "design.png"), filepath.Join(dir, "my notes.txt")}
+	if job.Request != "build this screen" || !slices.Equal(job.Files, want) {
+		t.Errorf("got request %q files %v", job.Request, job.Files)
+	}
+	if job, err := e.Job("write to me@example.com"); err != nil || len(job.Files) != 0 {
+		t.Errorf("an @ inside a word is not a file: %v %v", job, err)
+	}
+	if _, err := e.Job("@missing.png build it"); err == nil || !strings.Contains(err.Error(), "could not find the file") {
+		t.Errorf("a missing file must be reported, got %v", err)
+	}
+	if _, err := e.Job("@design.png"); err == nil {
+		t.Error("files without a request must be refused")
+	}
+}
+
+func TestOnlyThePlanReadsFilesWithAnAIThatCanReadThem(t *testing.T) {
+	var ran, prompts []string
+	blind := fakeAI{id: "blind", answer: "PLAN " + PlanMarker, ran: &ran, prompts: &prompts}
+	seeing := seeingAI{fakeAI{id: "seeing", answer: "PLAN " + PlanMarker, ran: &ran, prompts: &prompts}}
+	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(blind, "m", 5), router.Candidate{Provider: seeing, Runner: seeing, Model: catalog.Model{ID: "m", Name: "m", Speed: 3, Cost: 3, Quality: map[core.TaskType]int{"default": 1}}})
+	job := NewJob("build this screen")
+	job.Files = []string{`C:\pics\design.png`, `C:\pics\notes.txt`}
+
+	if _, err := e.Run(context.Background(), job, core.TaskArchitecture, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Run(context.Background(), job, core.TaskImplement, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ran, ", "); got != "seeing/m, file design.png, file notes.txt, blind/m" {
+		t.Errorf("ran %s, want the plan by the AI that reads images, and no files after it", got)
+	}
+	if !strings.Contains(prompts[0], `C:\pics\design.png`) || strings.Contains(prompts[1], "design.png") {
+		t.Error("only the plan prompt must list the files")
+	}
+}
+
+func TestPlanFailsWhenNoAICanReadTheFiles(t *testing.T) {
+	var ran []string
+	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(fakeAI{id: "blind", answer: "x", ran: &ran}, "m", 5))
+	job := NewJob("summarize it")
+	job.Files = []string{`C:\docs\report.pdf`}
+	_, err := e.Run(context.Background(), job, core.TaskArchitecture, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "none of your AIs can read") || len(ran) != 0 {
+		t.Errorf("got %v, ran %v", err, ran)
 	}
 }

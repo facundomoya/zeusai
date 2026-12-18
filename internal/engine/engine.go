@@ -86,14 +86,22 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		}
 	}
 
+	var files []string
+	if task == core.TaskArchitecture {
+		files = job.Files
+	}
 	var usage core.Usage
 	var failed *router.Option
-	tried := 0
+	tried, unreadable := 0, false
 	for _, o := range e.options(task) {
 		if tried == maxAttempts {
 			break
 		}
 		if e.isLimited(o.Provider.ID()) {
+			continue
+		}
+		if !reads(o.Runner, files) {
+			unreadable = true
 			continue
 		}
 		if failed != nil {
@@ -102,7 +110,7 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		tried++
 		answer := &recorder{w: out}
 		var eventID int64
-		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, o, answer)
+		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, core.RunOptions{Commands: task == core.TaskTests, Files: files}, o, answer)
 		if err == nil {
 			job.finish(task, answer.text.String())
 			if task == core.TaskExplain || job.Answered {
@@ -115,15 +123,18 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		}
 		failed = &o
 	}
+	if tried == 0 && unreadable {
+		return usage, errors.New("none of your AIs can read these files, turn on one that reads images and PDF in config")
+	}
 	if tried == 0 {
 		return usage, core.ErrNoProviderAvailable
 	}
 	return usage, err
 }
 
-func (e *Engine) attempt(ctx context.Context, projectID int64, request string, task core.TaskType, prompt string, o router.Option, answer *recorder) (core.Usage, int64, error) {
+func (e *Engine) attempt(ctx context.Context, projectID int64, request string, task core.TaskType, prompt string, opts core.RunOptions, o router.Option, answer *recorder) (core.Usage, int64, error) {
 	start := time.Now()
-	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, task == core.TaskTests, answer)
+	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, opts, answer)
 	if runErr == nil && !answer.said() {
 		runErr = errNoAnswer
 	}
@@ -135,15 +146,16 @@ func (e *Engine) attempt(ctx context.Context, projectID int64, request string, t
 	}
 
 	event := core.Event{
-		ProjectID: projectID,
-		CreatedAt: start,
-		Prompt:    request,
-		TaskType:  string(task),
-		Provider:  o.Provider.ID(),
-		Model:     o.Model.ID,
-		Outcome:   outcomeOf(ctx, runErr),
-		Duration:  time.Since(start),
-		Usage:     usage,
+		ProjectID:   projectID,
+		CreatedAt:   start,
+		Prompt:      request,
+		TaskType:    string(task),
+		Provider:    o.Provider.ID(),
+		Model:       o.Model.ID,
+		Outcome:     outcomeOf(ctx, runErr),
+		Duration:    time.Since(start),
+		Usage:       usage,
+		Attachments: opts.Files,
 	}
 	eventID, err := e.memory.AddEvent(context.WithoutCancel(ctx), event)
 	if err != nil {

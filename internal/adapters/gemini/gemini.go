@@ -28,7 +28,7 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "gemini", "--version")
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, _ bool, out io.Writer) (core.Usage, error) {
+func (Provider) Run(ctx context.Context, prompt, model string, _ core.RunOptions, out io.Writer) (core.Usage, error) {
 	args := []string{"-p", prompt, "--approval-mode=auto_edit"}
 	if model != "" {
 		args = append(args, "-m", model)

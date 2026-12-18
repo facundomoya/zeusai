@@ -18,7 +18,11 @@ type Provider interface {
 }
 
 type Runner interface {
-	Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error)
+	Run(ctx context.Context, prompt, model string, opts core.RunOptions, out io.Writer) (core.Usage, error)
+}
+
+type FileReader interface {
+	Reads(kind core.FileKind) bool
 }
 
 type ActivityWriter interface {
@@ -27,6 +31,10 @@ type ActivityWriter interface {
 
 type Clipboard interface {
 	Copy(text string) error
+}
+
+type FilePicker interface {
+	Pick() ([]string, error)
 }
 
 type SoundPlayer interface {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"path/filepath"
 	"strings"
 
 	"zeusai/internal/adapters/cli"
@@ -14,6 +15,7 @@ import (
 var (
 	_ ports.Provider    = Provider{}
 	_ ports.Runner      = Provider{}
+	_ ports.FileReader  = Provider{}
 	_ ports.ModelLister = Provider{}
 )
 
@@ -45,14 +47,34 @@ func (Provider) Models(ctx context.Context) ([]string, error) {
 	return models, nil
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
+func (Provider) Reads(kind core.FileKind) bool { return kind != core.FilePDF }
+
+func (Provider) Run(ctx context.Context, prompt, model string, opts core.RunOptions, out io.Writer) (core.Usage, error) {
 	args := []string{"run", "--format", "json"}
 	if model != "" {
 		args = append(args, "-m", model)
 	}
+	permission := map[string]any{}
+	if !opts.Commands {
+		permission["bash"] = "deny"
+	}
+	if len(opts.Files) > 0 {
+		folders := map[string]string{}
+		for _, dir := range cli.Dirs(opts.Files) {
+			folders[filepath.Join(dir, "*")] = "allow"
+		}
+		permission["external_directory"] = folders
+	}
+	for _, f := range opts.Files {
+		args = append(args, "-f", f)
+	}
 	var env []string
-	if !commands {
-		env = []string{`OPENCODE_CONFIG_CONTENT={"permission":{"bash":"deny"}}`}
+	if len(permission) > 0 {
+		config, err := json.Marshal(map[string]any{"permission": permission})
+		if err != nil {
+			return core.Usage{}, err
+		}
+		env = []string{"OPENCODE_CONFIG_CONTENT=" + string(config)}
 	}
 	r := reader{out: out}
 	err := cli.JSONLines(ctx, out, prompt, env, r.read, "opencode", args...)

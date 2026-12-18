@@ -20,6 +20,7 @@ const (
 var (
 	_ ports.Provider    = Provider{}
 	_ ports.Runner      = Provider{}
+	_ ports.FileReader  = Provider{}
 	_ ports.ModelLister = Provider{}
 )
 
@@ -54,15 +55,18 @@ func (Provider) Models(ctx context.Context) ([]string, error) {
 	return models, nil
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
+func (Provider) Reads(core.FileKind) bool { return true }
+
+func (Provider) Run(ctx context.Context, prompt, model string, opts core.RunOptions, out io.Writer) (core.Usage, error) {
 	settings := denyCommands
-	if commands {
+	if opts.Commands {
 		settings = allowCommands
 	}
 	args := []string{"-p", prompt, "--mode", "accept-edits", "--output-format", "stream-json", "--settings", settings}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
+	args = append(args, cli.AddDirs(opts.Files)...)
 	r := reader{out: out}
 	err := cli.JSONLines(ctx, out, "", nil, r.read, "agy", args...)
 	return r.usage, r.Err("agy", err)

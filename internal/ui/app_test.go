@@ -75,6 +75,13 @@ func (f fakeTasks) Run(_ context.Context, job *engine.Job, task core.TaskType, o
 	return core.Usage{InputTokens: 1200, OutputTokens: 80}, err
 }
 
+func (f fakeTasks) Job(request string) (*engine.Job, error) {
+	if strings.Contains(request, "@missing") {
+		return nil, errors.New("could not find the file missing.png")
+	}
+	return engine.NewJob(request), nil
+}
+
 func (f fakeTasks) Move(dir string) (string, error) {
 	if dir == `C:\missing` {
 		return "", errors.New("could not open the folder C:\\missing")
@@ -641,6 +648,118 @@ func TestScreenFitsANarrowTerminal(t *testing.T) {
 		view := a.View()
 		if w, h := lipgloss.Width(view), lipgloss.Height(view); w > size[0] || h > size[1] {
 			t.Errorf("in a %dx%d window the screen is %dx%d:\n%s", size[0], size[1], w, h, plain(view))
+		}
+	}
+}
+
+func TestMissingFileIsReportedAndNothingRuns(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	submit(a, "@missing.png build this")
+	if a.job != nil || len(ran) != 0 || !strings.Contains(plain(a.View()), "could not find the file missing.png") {
+		t.Errorf("a missing file must be shown and stop the request, ran %v:\n%s", ran, plain(a.View()))
+	}
+}
+
+type fakePicker struct{ files []string }
+
+func (f fakePicker) Pick() ([]string, error) { return f.files, nil }
+
+type jobRequests struct {
+	fakeTasks
+	requests *[]string
+}
+
+func (j jobRequests) Job(request string) (*engine.Job, error) {
+	*j.requests = append(*j.requests, request)
+	return j.fakeTasks.Job(request)
+}
+
+func clickAt(a *app, x, y int) tea.Cmd {
+	_, cmd := a.Update(tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	return cmd
+}
+
+func TestPlusAddsFilesAsChipsThatCanBeRemoved(t *testing.T) {
+	var ran []core.TaskType
+	var requests []string
+	a := testApp(jobRequests{fakeTasks{ran: &ran}, &requests})
+	a.info.Files = fakePicker{files: []string{`C:\pics\design.png`, `C:\my docs\a very long report name.pdf`, `C:\notes\todo.txt`}}
+	lines := strings.Split(plain(a.View()), "\n")
+	row := a.output.Height + 1
+	if top := lines[0]; strings.Index(top, "╭") != strings.Index(lines[row-1], "╭") || len([]rune(strings.TrimRight(top, " "))) != len([]rune(strings.TrimRight(lines[row-1], " "))) {
+		t.Errorf("the input box must line up with the boxes above:\n%s\n%s", top, lines[row-1])
+	}
+	if clickAt(a, 5, row) != nil {
+		t.Error("clicking the text must not open the picker")
+	}
+	cmd := clickAt(a, strings.Index(lines[row], "+"), row)
+	if cmd == nil {
+		t.Fatal("clicking the + must open the picker")
+	}
+	a.Update(cmd())
+
+	view := plain(a.View())
+	if strings.Count(view, "✕") != 3 {
+		t.Errorf("want 3 chips with a cross:\n%s", view)
+	}
+	for _, want := range []string{"design.png", "a very long….pdf", "todo.txt"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing chip %q:\n%s", want, view)
+		}
+	}
+	if a.input.Value() != "" {
+		t.Errorf("the picker must not write paths in the box, got %q", a.input.Value())
+	}
+
+	lines = strings.Split(view, "\n")
+	chips := a.output.Height
+	if !strings.Contains(lines[chips], "✕") || strings.Contains(lines[chips], "│") {
+		t.Errorf("the chips must sit above the box, outside it: %q", lines[chips])
+	}
+	cross := strings.Index(lines[chips], "✕")
+	clickAt(a, len([]rune(lines[chips][:cross])), chips)
+	if len(a.files) != 2 || a.files[0] != `C:\my docs\a very long report name.pdf` {
+		t.Fatalf("clicking the cross must remove that file, left %q", a.files)
+	}
+
+	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("build this")})
+	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(requests) != 1 || requests[0] != `build this @"C:\my docs\a very long report name.pdf" @"C:\notes\todo.txt"` {
+		t.Errorf("the request must carry the files, got %q", requests)
+	}
+	if len(a.files) != 0 || !strings.Contains(plain(a.View()), "Files: a very long report name.pdf, todo.txt") {
+		t.Errorf("sending must clear the chips and show the files under your message:\n%s", plain(a.View()))
+	}
+}
+
+func TestManyFilesStayWithinThreeRows(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	var files []string
+	for i := range 40 {
+		files = append(files, fmt.Sprintf(`C:\pics\photo%02d.png`, i))
+	}
+	a.Update(pickedMsg{files: files})
+	view := plain(a.View())
+	if a.chipRows() != maxChipRows || !strings.Contains(view, "more") || lipgloss.Height(view) != 40 {
+		t.Errorf("40 files must fit in %d rows with a count of the rest, rows %d:\n%s", maxChipRows, a.chipRows(), view)
+	}
+	for _, line := range strings.Split(view, "\n") {
+		if w := lipgloss.Width(line); w > 100 {
+			t.Fatalf("a line is %d wide: %q", w, line)
+		}
+	}
+}
+
+func TestShortNameKeepsTheExtension(t *testing.T) {
+	for path, want := range map[string]string{
+		`C:\a\short.txt`:                    "short.txt",
+		`C:\a\adasdasdasdasdasdasdas.txt`:   "adasdasdasd….txt",
+		`C:\a\archive.backup-of-everything`: "archive.backup-…",
+	} {
+		if got := shortName(path); got != want || len([]rune(got)) > chipName {
+			t.Errorf("shortName(%q) = %q, want %q", path, got, want)
 		}
 	}
 }

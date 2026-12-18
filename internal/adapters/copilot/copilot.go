@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	_ ports.Provider = Provider{}
-	_ ports.Runner   = Provider{}
+	_ ports.Provider   = Provider{}
+	_ ports.Runner     = Provider{}
+	_ ports.FileReader = Provider{}
 )
 
 type Provider struct{}
@@ -29,14 +30,25 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "copilot", "version")
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
+func (Provider) Reads(core.FileKind) bool { return true }
+
+func (Provider) Run(ctx context.Context, prompt, model string, opts core.RunOptions, out io.Writer) (core.Usage, error) {
 	args := []string{"-p", prompt, "--allow-tool=write", "--output-format", "json"}
 	if model != "" {
 		args = append(args, "--model="+model)
 	}
-	if commands {
+	if opts.Commands {
 		args = append(args, "--allow-tool=shell")
 	}
+	var text []string
+	for _, f := range opts.Files {
+		if core.KindOf(f) == core.FileText {
+			text = append(text, f)
+		} else {
+			args = append(args, "--attachment", f)
+		}
+	}
+	args = append(args, cli.AddDirs(text)...)
 	r := reader{out: out}
 	err := cli.JSONLines(ctx, out, "", nil, r.read, "copilot", args...)
 	return r.usage, r.Err("copilot", err)

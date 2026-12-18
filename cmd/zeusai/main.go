@@ -16,6 +16,7 @@ import (
 	"zeusai/internal/adapters/clipboard"
 	"zeusai/internal/adapters/codex"
 	"zeusai/internal/adapters/copilot"
+	"zeusai/internal/adapters/filepicker"
 	"zeusai/internal/adapters/gemini"
 	"zeusai/internal/adapters/opencode"
 	"zeusai/internal/adapters/sound"
@@ -189,7 +190,7 @@ func runMain(ctx context.Context, cfg core.Config, providers []ports.Provider, r
 	if err != nil {
 		return true, fmt.Errorf("find current folder: %w", err)
 	}
-	info := ui.AppInfo{Version: version, Folder: workDir, Providers: providerRows(cfg, providers, results), Clipboard: clipboard.Clipboard{}}
+	info := ui.AppInfo{Version: version, Folder: workDir, Providers: providerRows(cfg, providers, results), Clipboard: clipboard.Clipboard{}, Files: filepicker.Picker{}}
 	on := func(id string) bool { return cfg.Providers[id].Enabled }
 	if list := candidates(providers, results, models, on); len(list) > 0 {
 		info.Tasks = engine.New(store, store, workDir, list, cfg.Tasks)

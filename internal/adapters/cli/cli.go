@@ -18,7 +18,7 @@ import (
 
 func Run(ctx context.Context, name string, args ...string) (string, error) {
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 
@@ -34,7 +34,7 @@ func Run(ctx context.Context, name string, args ...string) (string, error) {
 }
 
 func Stream(ctx context.Context, out io.Writer, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.WaitDelay = time.Second
@@ -50,7 +50,7 @@ func Stream(ctx context.Context, out io.Writer, name string, args ...string) err
 
 func JSONLines(ctx context.Context, out io.Writer, input string, env []string, handle func(event []byte), name string, args ...string) error {
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	cmd.Stderr = &stderr
 	if env != nil {
 		cmd.Env = append(os.Environ(), env...)

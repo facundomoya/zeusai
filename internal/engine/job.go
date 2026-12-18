@@ -22,6 +22,7 @@ type Job struct {
 	Answered bool
 	Tasks    []string
 	Done     int
+	Files    []string
 	reports  map[core.TaskType]string
 }
 
@@ -63,6 +64,9 @@ func (j *Job) prompt(task core.TaskType) string {
 			"Otherwise do not change any files: reply with a short plan that says what to change, in which files, and how to check it. " +
 			"Then split the work into a few small tasks, one per line, each line starting with \"" + TaskPrefix + " \" and a short description in the language of the request. " +
 			"End your reply with a line that says exactly: " + PlanMarker + request
+		if len(j.Files) > 0 {
+			p += "\n\nThe user attached these files. Read them before you answer. The other steps will not see them, so put in your plan everything they need from them:\n" + strings.Join(j.Files, "\n")
+		}
 		if j.Feedback != "" {
 			p += "\n\nYour previous plan:\n" + j.Plan + "\n\nThe user asked for these changes to it:\n" + j.Feedback
 		}

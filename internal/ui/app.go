@@ -28,6 +28,7 @@ type Tasks interface {
 	Memories(ctx context.Context) ([]core.Memory, error)
 	Forget(ctx context.Context) error
 	Move(dir string) (string, error)
+	Job(request string) (*engine.Job, error)
 }
 
 type AppInfo struct {
@@ -36,6 +37,7 @@ type AppInfo struct {
 	Providers []ProviderRow
 	Tasks     Tasks
 	Clipboard ports.Clipboard
+	Files     ports.FilePicker
 }
 
 type ProviderRow struct {
@@ -94,6 +96,7 @@ type app struct {
 	frame         int
 	dragging      bool
 	grab          int
+	files         []string
 	sent          []string
 	recall        int
 	cancel        context.CancelFunc
@@ -166,12 +169,18 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, cmd
 		}
 	case tea.MouseMsg:
+		if !a.dragging && msg.Y >= a.output.Height {
+			return a, a.onComposer(msg)
+		}
 		if a.onScrollbar(msg) {
 			return a, nil
 		}
 		var cmd tea.Cmd
 		a.output, cmd = a.output.Update(msg)
 		return a, cmd
+	case pickedMsg:
+		a.attach(msg)
+		return a, nil
 	case chunkMsg:
 		a.log.write(string(msg))
 		a.refresh()
@@ -241,7 +250,11 @@ func (a *app) submit() tea.Cmd {
 		a.approving = false
 		return a.step(engine.BuildSteps[0])
 	}
-	a.log.add(yours, "", prompt)
+	request, shown := prompt, prompt
+	if !a.approving && !strings.HasPrefix(prompt, "/") {
+		request, shown = a.takeFiles(prompt)
+	}
+	a.log.add(yours, "", shown)
 
 	forgetAsked := a.forgetAsked
 	a.forgetAsked = false
@@ -258,7 +271,12 @@ func (a *app) submit() tea.Cmd {
 		a.approving = false
 		a.job.Feedback = prompt
 	} else {
-		a.job, a.results, a.taskNames = engine.NewJob(prompt), map[core.TaskType]stepResult{}, nil
+		job, err := a.info.Tasks.Job(request)
+		if err != nil {
+			a.log.note(Error(err.Error()))
+			return nil
+		}
+		a.job, a.results, a.taskNames = job, map[core.TaskType]stepResult{}, nil
 	}
 	return a.step(core.TaskArchitecture)
 }
@@ -384,9 +402,9 @@ func tick() tea.Cmd {
 }
 
 func (a *app) layout() {
-	a.input.SetWidth(a.width - 6)
+	a.input.SetWidth(a.width - 13)
 	a.output.Width = a.width - 3
-	a.output.Height = max(a.height-a.input.Height()-2-lipgloss.Height(a.keys()), 1)
+	a.output.Height = max(a.height-a.input.Height()-a.chipRows()-2-lipgloss.Height(a.keys()), 1)
 	a.refresh()
 }
 
@@ -426,12 +444,12 @@ func (a *app) View() string {
 	}
 	return lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.JoinHorizontal(lipgloss.Top, a.output.View(), a.scrollbar()),
-		box.Width(a.width-2).Render(a.input.View()),
+		a.composer(),
 		a.keys())
 }
 
 func (a *app) keys() string {
-	return lipgloss.NewStyle().Width(a.width).Render(keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "earlier messages", "PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
+	return lipgloss.NewStyle().Width(a.width).PaddingLeft(1).Render(keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "earlier messages", "PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
 }
 
 func welcome(folder string) string {
