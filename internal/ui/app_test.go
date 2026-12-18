@@ -632,3 +632,15 @@ func TestCopyTakesTheLastAnswer(t *testing.T) {
 		t.Errorf("copied %q, want the answer text alone", copied)
 	}
 }
+
+func TestScreenFitsANarrowTerminal(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	for _, size := range [][2]int{{70, 18}, {50, 15}, {120, 40}} {
+		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		view := a.View()
+		if w, h := lipgloss.Width(view), lipgloss.Height(view); w > size[0] || h > size[1] {
+			t.Errorf("in a %dx%d window the screen is %dx%d:\n%s", size[0], size[1], w, h, plain(view))
+		}
+	}
+}

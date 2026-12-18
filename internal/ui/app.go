@@ -386,7 +386,7 @@ func tick() tea.Cmd {
 func (a *app) layout() {
 	a.input.SetWidth(a.width - 6)
 	a.output.Width = a.width - 3
-	a.output.Height = max(a.height-a.input.Height()-2-1, 1)
+	a.output.Height = max(a.height-a.input.Height()-2-lipgloss.Height(a.keys()), 1)
 	a.refresh()
 }
 
@@ -427,7 +427,11 @@ func (a *app) View() string {
 	return lipgloss.JoinVertical(lipgloss.Left,
 		lipgloss.JoinHorizontal(lipgloss.Top, a.output.View(), a.scrollbar()),
 		box.Width(a.width-2).Render(a.input.View()),
-		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "earlier messages", "PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
+		a.keys())
+}
+
+func (a *app) keys() string {
+	return lipgloss.NewStyle().Width(a.width).Render(keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "earlier messages", "PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
 }
 
 func welcome(folder string) string {

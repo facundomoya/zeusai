@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -32,6 +33,7 @@ func RunStart(canInit bool, sound ports.SoundPlayer) (StartChoice, error) {
 type startModel struct {
 	canInit       bool
 	help          bool
+	helpView      viewport.Model
 	sound         ports.SoundPlayer
 	cursor        StartChoice
 	choice        StartChoice
@@ -52,6 +54,7 @@ func (m startModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.fitHelp()
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "esc", "q":
@@ -64,7 +67,9 @@ func (m startModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		if m.help {
-			return m, nil
+			var cmd tea.Cmd
+			m.helpView, cmd = m.helpView.Update(msg)
+			return m, cmd
 		}
 		switch msg.String() {
 		case "up", "k":
@@ -78,6 +83,8 @@ func (m startModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			if m.cursor == StartHelp {
 				m.help = true
+				m.fitHelp()
+				m.helpView.GotoTop()
 				return m, confirm(m.sound)
 			}
 			m.choice = m.cursor
@@ -88,22 +95,36 @@ func (m startModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m startModel) View() string {
+	if m.help && m.helpView.TotalLineCount() > m.helpView.Height {
+		return lipgloss.JoinVertical(lipgloss.Left, m.helpView.View(), " "+keyHelp("Up/Down", "scroll", "Esc", "back"))
+	}
 	if m.help {
-		return centered(m.width, m.height, helpScreen())
+		return centered(m.width, m.height, lipgloss.JoinVertical(lipgloss.Center, m.helpView.View(), "", keyHelp("Esc", "back")))
 	}
 	initLine := cursorLine(m.cursor == StartInit, "init")
 	if !m.canInit {
 		initLine = "  " + dim.Render("init")
 	}
 	menu := lipgloss.JoinVertical(lipgloss.Left, initLine, cursorLine(m.cursor == StartConfig, "config"), cursorLine(m.cursor == StartHelp, "help"))
-	return centered(m.width, m.height, lipgloss.JoinVertical(lipgloss.Center,
-		accent.Render(strings.Trim(Logo, "\n")),
-		"",
-		muted.Render("AI task router"),
-		"",
-		menu,
-		"",
-		keyHelp("Up/Down", "move", "Enter", "open", "Esc", "quit")))
+	below := lipgloss.JoinVertical(lipgloss.Center, "", muted.Render("AI task router"), "", menu, "", keyHelp("Up/Down", "move", "Enter", "open", "Esc", "quit"))
+	logo := accent.Render(strings.Trim(Logo, "\n"))
+	if m.height > 0 && lipgloss.Height(logo)+lipgloss.Height(below) > m.height {
+		logo = accent.Bold(true).Render("ZEUS")
+	}
+	return centered(m.width, m.height, lipgloss.JoinVertical(lipgloss.Center, logo, below))
+}
+
+func (m *startModel) fitHelp() {
+	screen := helpScreen(m.width)
+	if m.width > 0 {
+		screen = lipgloss.PlaceHorizontal(m.width, lipgloss.Center, screen)
+	}
+	m.helpView.Width = max(m.width, lipgloss.Width(screen))
+	m.helpView.Height = lipgloss.Height(screen)
+	if m.height > 0 && m.height < m.helpView.Height+2 {
+		m.helpView.Height = max(m.height-1, 1)
+	}
+	m.helpView.SetContent(screen)
 }
 
 func centered(width, height int, screen string) string {

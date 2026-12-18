@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func pressStart(m startModel, keys ...tea.KeyType) startModel {
@@ -88,5 +89,36 @@ func TestStartPlaysSounds(t *testing.T) {
 	}
 	if strings.Join(played, " ") != "click click confirm" {
 		t.Errorf("played %v, want click click confirm", played)
+	}
+}
+
+func TestHelpScrollsInASmallTerminal(t *testing.T) {
+	m := newStart(true)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 70, Height: 18})
+	m = pressStart(next.(startModel), tea.KeyDown, tea.KeyDown, tea.KeyEnter)
+	seen := ""
+	for range 40 {
+		view := plain(m.View())
+		if h := lipgloss.Height(view); h > 18 {
+			t.Fatalf("help is %d lines in an 18 line window", h)
+		}
+		if w := lipgloss.Width(view); w > 70 {
+			t.Fatalf("help is %d columns in a 70 column window", w)
+		}
+		seen += view
+		m = pressStart(m, tea.KeyDown)
+	}
+	for _, want := range []string{"███████╗", "/usage", "/clear", "Ctrl+C", "explain", "Up/Down scroll"} {
+		if !strings.Contains(seen, want) {
+			t.Errorf("scrolling help never shows %q", want)
+		}
+	}
+}
+
+func TestStartFitsAShortTerminal(t *testing.T) {
+	next, _ := newStart(true).Update(tea.WindowSizeMsg{Width: 60, Height: 10})
+	view := plain(next.(startModel).View())
+	if h := lipgloss.Height(view); h > 10 || !strings.Contains(view, "ZEUS") || !strings.Contains(view, "> init") {
+		t.Errorf("in a short window the menu must fit with a small title, %d lines:\n%s", h, view)
 	}
 }

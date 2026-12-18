@@ -40,25 +40,22 @@ var helpSections = []struct {
 	}},
 }
 
-func helpScreen() string {
+func helpScreen(width int) string {
+	text := min(max(width-6, 40), 90)
+	describe := lipgloss.NewStyle().Width(text - 21)
 	var b strings.Builder
 	for i, s := range helpSections {
 		if i > 0 {
 			b.WriteString("\n")
 		}
-		b.WriteString(accent.Bold(true).Render(s.title))
-		if s.note != "" {
-			b.WriteString("  " + muted.Render(s.note))
-		}
+		b.WriteString(lipgloss.NewStyle().Width(text).Render(accent.Bold(true).Render(s.title) + "  " + muted.Render(s.note)))
 		b.WriteString("\n")
 		for _, r := range s.rows {
-			fmt.Fprintf(&b, "  %s %s\n", accent.Render(fmt.Sprintf("%-18s", r[0])), r[1])
+			b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, "  "+accent.Render(fmt.Sprintf("%-18s", r[0]))+" ", describe.Render(r[1])) + "\n")
 		}
 	}
 	return lipgloss.JoinVertical(lipgloss.Center,
 		accent.Render(strings.Trim(Logo, "\n")),
 		"",
-		panel.Render(strings.TrimRight(b.String(), "\n")),
-		"",
-		keyHelp("Esc", "back"))
+		panel.Render(strings.TrimRight(b.String(), "\n")))
 }

@@ -77,6 +77,7 @@ type setupModel struct {
 	yes            bool
 	soundOn        bool
 	sound          ports.SoundPlayer
+	width, height  int
 }
 
 func newSetup(rows []SetupRow, tasks []TaskRow) setupModel {
@@ -111,6 +112,10 @@ func (m setupModel) searchLine() int { return m.saveLine() + 1 }
 func (m setupModel) Init() tea.Cmd { return tea.SetWindowTitle("Zeus") }
 
 func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		m.width, m.height = size.Width, size.Height
+		return m, nil
+	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
@@ -313,12 +318,11 @@ func (m setupModel) View() string {
 			fmt.Fprintf(&b, "   %-16s %s\n", r.Name, muted.Render(r.Website))
 		}
 	}
+	footer := keyHelp("Up/Down", "move", "Left/Right", "change model or plan type", "Enter", "turn AI or sound on or off, or save", "Esc", "cancel")
 	if m.ask != noQuestion {
-		b.WriteString("\n" + m.questionBox() + "\n")
-		return b.String()
+		footer = m.questionBox()
 	}
-	b.WriteString("\n" + keyHelp("Up/Down", "move", "Left/Right", "change model or plan type", "Enter", "turn AI or sound on or off, or save", "Esc", "cancel") + "\n")
-	return b.String()
+	return fit(strings.TrimRight(b.String(), "\n"), footer, m.width, m.height)
 }
 
 func (m setupModel) questionBox() string {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"zeusai/internal/core"
 )
@@ -190,5 +191,20 @@ func TestSetupSoundsAndTheirSwitch(t *testing.T) {
 	playAll(cmd)
 	if !m.soundOn || played[len(played)-1] != "confirm" {
 		t.Errorf("Enter must turn sound back on and confirm; played %v", played)
+	}
+}
+
+func TestSetupFitsASmallTerminalAndFollowsTheCursor(t *testing.T) {
+	next, _ := newModel().Update(tea.WindowSizeMsg{Width: 50, Height: 9})
+	m := next.(setupModel)
+	for range 6 {
+		view := m.View()
+		if w, h := lipgloss.Width(view), lipgloss.Height(view); w > 50 || h > 9 {
+			t.Fatalf("in a 50x9 window config is %dx%d:\n%s", w, h, plain(view))
+		}
+		if !strings.Contains(plain(view), "> ") {
+			t.Fatalf("the chosen line must stay on screen:\n%s", plain(view))
+		}
+		m = press(m, tea.KeyMsg{Type: tea.KeyDown})
 	}
 }
