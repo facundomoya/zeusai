@@ -1,11 +1,10 @@
-// Package opencode is the provider adapter for OpenCode, using only what the user configured in it.
 package opencode
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"io"
-	"regexp"
+	"strings"
 
 	"zeusai/internal/adapters/cli"
 	"zeusai/internal/core"
@@ -13,48 +12,93 @@ import (
 )
 
 var (
-	_ ports.Provider = Provider{}
-	_ ports.Runner   = Provider{}
+	_ ports.Provider    = Provider{}
+	_ ports.Runner      = Provider{}
+	_ ports.ModelLister = Provider{}
 )
 
-// noCredentials matches the "0 credentials" line of "opencode auth list"
-// without matching "10 credentials".
-var noCredentials = regexp.MustCompile(`\b0 credentials\b`)
-
-// Provider is the OpenCode adapter.
 type Provider struct{}
 
-// ID returns the provider key.
 func (Provider) ID() string { return "opencode" }
 
-// Name returns the name shown to the user.
 func (Provider) Name() string { return "OpenCode" }
 
-// Hint tells the user how to install and add a provider.
-func (Provider) Hint() string {
-	return "Install: see https://opencode.ai   Add a provider: opencode auth login"
-}
+func (Provider) Website() string { return "opencode.ai" }
 
-// DefaultAccess is how this provider is usually paid for.
-func (Provider) DefaultAccess() core.Access { return core.AccessUnknown }
+func (Provider) DefaultAccess() core.Access { return core.AccessFree }
 
-// Detect checks that opencode is installed and has at least one provider configured.
 func (Provider) Detect(ctx context.Context) (string, error) {
-	version, err := cli.Version(ctx, "opencode", "--version")
-	if err != nil {
-		return "", err
-	}
-	out, err := cli.Run(ctx, "opencode", "auth", "list")
-	if err != nil {
-		return version, err
-	}
-	if noCredentials.MatchString(out) {
-		return version, fmt.Errorf("opencode has no provider: %w", core.ErrNotSignedIn)
-	}
-	return version, nil
+	return cli.Version(ctx, "opencode", "--version")
 }
 
-// Run runs the prompt with "opencode run".
-func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "opencode", "run", prompt)
+func (Provider) Models(ctx context.Context) ([]string, error) {
+	out, err := cli.Run(ctx, "opencode", "models")
+	if err != nil {
+		return nil, err
+	}
+	var models []string
+	for _, line := range strings.Fields(out) {
+		if strings.Contains(line, "/") {
+			models = append(models, line)
+		}
+	}
+	return models, nil
+}
+
+func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
+	args := []string{"run", "--format", "json"}
+	if model != "" {
+		args = append(args, "-m", model)
+	}
+	var env []string
+	if !commands {
+		env = []string{`OPENCODE_CONFIG_CONTENT={"permission":{"bash":"deny"}}`}
+	}
+	r := reader{out: out}
+	err := cli.JSONLines(ctx, out, prompt, env, r.read, "opencode", args...)
+	return r.usage, r.Err("opencode", err)
+}
+
+type event struct {
+	Type string `json:"type"`
+	Part struct {
+		Text  string `json:"text"`
+		Tool  string `json:"tool"`
+		State struct {
+			Input map[string]any `json:"input"`
+		} `json:"state"`
+		Tokens struct {
+			Input  int `json:"input"`
+			Output int `json:"output"`
+		} `json:"tokens"`
+	} `json:"part"`
+	Error struct {
+		Data struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	} `json:"error"`
+}
+
+type reader struct {
+	out   io.Writer
+	usage core.Usage
+	cli.Outcome
+}
+
+func (r *reader) read(line []byte) {
+	var e event
+	if json.Unmarshal(line, &e) != nil {
+		return
+	}
+	switch e.Type {
+	case "text":
+		io.WriteString(r.out, e.Part.Text+"\n")
+	case "tool_use":
+		cli.Activity(r.out, e.Part.Tool, e.Part.State.Input)
+	case "error":
+		r.Failure = e.Error.Data.Message
+	case "step_finish":
+		r.usage.InputTokens += e.Part.Tokens.Input
+		r.usage.OutputTokens += e.Part.Tokens.Output
+	}
 }

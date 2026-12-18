@@ -1,8 +1,8 @@
-// Package copilot is the provider adapter for GitHub Copilot CLI (copilot -p).
 package copilot
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 
 	"zeusai/internal/adapters/cli"
@@ -15,31 +15,72 @@ var (
 	_ ports.Runner   = Provider{}
 )
 
-// Provider is the Copilot CLI adapter.
 type Provider struct{}
 
-// ID returns the provider key.
 func (Provider) ID() string { return "copilot" }
 
-// Name returns the name shown to the user.
 func (Provider) Name() string { return "Copilot CLI" }
 
-// Hint tells the user how to install and sign in.
-func (Provider) Hint() string {
-	return "Install: npm install -g @github/copilot   Sign in: copilot login"
-}
+func (Provider) Website() string { return "docs.github.com/copilot" }
 
-// DefaultAccess is how this provider is usually paid for.
 func (Provider) DefaultAccess() core.Access { return core.AccessSubscription }
 
-// Detect checks that copilot is installed.
-// Copilot CLI has no documented sign-in check, and Zeus never reads another
-// tool's credentials, so a signed-out user is found when a task first runs.
 func (Provider) Detect(ctx context.Context) (string, error) {
 	return cli.Version(ctx, "copilot", "version")
 }
 
-// Run runs the prompt with "copilot -p", silent so only the answer is shown.
-func (Provider) Run(ctx context.Context, prompt string, out io.Writer) error {
-	return cli.Stream(ctx, out, "copilot", "-p", prompt, "-s")
+func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
+	args := []string{"-p", prompt, "--allow-tool=write", "--output-format", "json"}
+	if model != "" {
+		args = append(args, "--model="+model)
+	}
+	if commands {
+		args = append(args, "--allow-tool=shell")
+	}
+	r := reader{out: out}
+	err := cli.JSONLines(ctx, out, "", nil, r.read, "copilot", args...)
+	return r.usage, r.Err("copilot", err)
+}
+
+type event struct {
+	Type string `json:"type"`
+	Data struct {
+		DeltaContent string         `json:"deltaContent"`
+		ToolName     string         `json:"toolName"`
+		Arguments    map[string]any `json:"arguments"`
+		Content      string         `json:"content"`
+		Message      string         `json:"message"`
+		OutputTokens int            `json:"outputTokens"`
+	} `json:"data"`
+	Usage struct {
+		PremiumRequests int `json:"premiumRequests"`
+	} `json:"usage"`
+}
+
+type reader struct {
+	out   io.Writer
+	usage core.Usage
+	cli.Outcome
+}
+
+func (r *reader) read(line []byte) {
+	var e event
+	if json.Unmarshal(line, &e) != nil {
+		return
+	}
+	switch e.Type {
+	case "assistant.message_delta":
+		io.WriteString(r.out, e.Data.DeltaContent)
+	case "assistant.message":
+		if e.Data.Content != "" {
+			io.WriteString(r.out, "\n")
+		}
+		r.usage.OutputTokens += e.Data.OutputTokens
+	case "tool.execution_start":
+		cli.Activity(r.out, e.Data.ToolName, e.Data.Arguments)
+	case "session.error":
+		r.Failure = e.Data.Message
+	case "result":
+		r.usage.PremiumRequests = e.Usage.PremiumRequests
+	}
 }

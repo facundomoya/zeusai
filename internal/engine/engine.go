@@ -1,0 +1,262 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"zeusai/internal/core"
+	"zeusai/internal/memory"
+	"zeusai/internal/ports"
+	"zeusai/internal/router"
+)
+
+const (
+	maxAttempts      = 3
+	unknownLimitWait = time.Hour
+	maxNotes         = 10
+	maxRelated       = 3
+	maxListed        = 20
+)
+
+var errNoAnswer = errors.New("it finished without saying anything")
+
+type Engine struct {
+	memory     ports.MemoryStore
+	states     ports.UsageStore
+	dir        string
+	candidates []router.Candidate
+	tasks      map[core.TaskType]core.Assignment
+
+	mu      sync.Mutex
+	limited map[string]time.Time
+}
+
+func New(memory ports.MemoryStore, states ports.UsageStore, dir string, candidates []router.Candidate, tasks map[core.TaskType]core.Assignment) *Engine {
+	return &Engine{memory: memory, states: states, dir: dir, candidates: candidates, tasks: tasks, limited: map[string]time.Time{}}
+}
+
+func (e *Engine) options(task core.TaskType) []router.Option {
+	available := slices.DeleteFunc(slices.Clone(e.candidates), func(c router.Candidate) bool { return e.isLimited(c.Provider.ID()) })
+	options := router.Rank(task, available)
+	chosen := slices.IndexFunc(options, func(o router.Option) bool { return o.Matches(e.tasks[task]) })
+	if chosen > 0 {
+		first := options[chosen]
+		options = slices.Insert(slices.Delete(options, chosen, chosen+1), 0, first)
+	}
+	return options
+}
+
+func (e *Engine) Choice(task core.TaskType) (router.Option, bool) {
+	options := e.options(task)
+	if len(options) == 0 {
+		return router.Option{}, false
+	}
+	return options[0], true
+}
+
+func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.Writer) (core.Usage, error) {
+	projectID, err := e.memory.ProjectID(ctx, e.dir)
+	if err != nil {
+		return core.Usage{}, err
+	}
+	prompt := job.prompt(task)
+	if task == core.TaskArchitecture {
+		if prompt, err = e.recall(ctx, projectID, job.Request, prompt); err != nil {
+			return core.Usage{}, err
+		}
+	}
+
+	var usage core.Usage
+	var failed *router.Option
+	tried := 0
+	for _, o := range e.options(task) {
+		if tried == maxAttempts {
+			break
+		}
+		if e.isLimited(o.Provider.ID()) {
+			continue
+		}
+		if failed != nil {
+			fmt.Fprintf(out, "\n%s could not answer: %v\nTrying %s, model %s.\n\n", failed.Provider.Name(), err, o.Provider.Name(), o.Model.Name)
+		}
+		tried++
+		answer := &recorder{w: out}
+		var eventID int64
+		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, o, answer)
+		if err == nil {
+			job.finish(task, answer.text.String())
+			if task == core.TaskExplain || job.Answered {
+				return usage, e.remember(ctx, projectID, eventID, job.Request, o, answer.text.String())
+			}
+			return usage, nil
+		}
+		if ctx.Err() != nil || answer.said() {
+			return usage, err
+		}
+		failed = &o
+	}
+	if tried == 0 {
+		return usage, core.ErrNoProviderAvailable
+	}
+	return usage, err
+}
+
+func (e *Engine) attempt(ctx context.Context, projectID int64, request string, task core.TaskType, prompt string, o router.Option, answer *recorder) (core.Usage, int64, error) {
+	start := time.Now()
+	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, task == core.TaskTests, answer)
+	if runErr == nil && !answer.said() {
+		runErr = errNoAnswer
+	}
+	if errors.Is(runErr, core.ErrLimitReached) {
+		e.limit(ctx, o.Provider.ID(), runErr)
+	}
+	if len(usage.Windows) > 0 {
+		e.states.SetWindows(context.WithoutCancel(ctx), o.Provider.ID(), usage.Windows)
+	}
+
+	event := core.Event{
+		ProjectID: projectID,
+		CreatedAt: start,
+		Prompt:    request,
+		TaskType:  string(task),
+		Provider:  o.Provider.ID(),
+		Model:     o.Model.ID,
+		Outcome:   outcomeOf(ctx, runErr),
+		Duration:  time.Since(start),
+		Usage:     usage,
+	}
+	eventID, err := e.memory.AddEvent(context.WithoutCancel(ctx), event)
+	if err != nil {
+		return usage, 0, errors.Join(runErr, fmt.Errorf("record task: %w", err))
+	}
+	return usage, eventID, runErr
+}
+
+func (e *Engine) remember(ctx context.Context, projectID, eventID int64, request string, o router.Option, answer string) error {
+	summary := memory.Summary(request, o.Provider.Name()+", model "+o.Model.Name, answer)
+	m := core.Memory{ProjectID: projectID, CreatedAt: time.Now(), Kind: core.MemorySummary, Content: summary, EventID: eventID}
+	if err := e.memory.AddMemory(context.WithoutCancel(ctx), m); err != nil {
+		return fmt.Errorf("remember task: %w", err)
+	}
+	return nil
+}
+
+func (e *Engine) recall(ctx context.Context, projectID int64, query, prompt string) (string, error) {
+	notes, err := e.memory.Memories(ctx, projectID, core.MemoryNote, maxNotes)
+	if err != nil {
+		return "", err
+	}
+	related, err := e.memory.Search(ctx, projectID, query, maxRelated+maxNotes)
+	if err != nil {
+		return "", err
+	}
+	related = slices.DeleteFunc(related, func(m core.Memory) bool { return m.Kind == core.MemoryNote })
+	return memory.Context(append(notes, related[:min(len(related), maxRelated)]...), prompt), nil
+}
+
+func (e *Engine) Remember(ctx context.Context, note string) error {
+	projectID, err := e.memory.ProjectID(ctx, e.dir)
+	if err != nil {
+		return err
+	}
+	return e.memory.AddMemory(ctx, core.Memory{ProjectID: projectID, CreatedAt: time.Now(), Kind: core.MemoryNote, Content: note})
+}
+
+func (e *Engine) Memories(ctx context.Context) ([]core.Memory, error) {
+	projectID, err := e.memory.ProjectID(ctx, e.dir)
+	if err != nil {
+		return nil, err
+	}
+	return e.memory.Memories(ctx, projectID, "", maxListed)
+}
+
+func (e *Engine) Forget(ctx context.Context) error {
+	projectID, err := e.memory.ProjectID(ctx, e.dir)
+	if err != nil {
+		return err
+	}
+	return e.memory.Forget(ctx, projectID)
+}
+
+func (e *Engine) limit(ctx context.Context, provider string, err error) {
+	until := time.Now().Add(unknownLimitWait)
+	var limit core.LimitError
+	if errors.As(err, &limit) && !limit.ResetAt.IsZero() {
+		until = limit.ResetAt
+	}
+	e.mu.Lock()
+	e.limited[provider] = until
+	e.mu.Unlock()
+
+	ctx = context.WithoutCancel(ctx)
+	st, err := e.states.State(ctx, provider)
+	if err != nil {
+		st = core.ProviderState{Provider: provider, Access: core.AccessUnknown}
+	}
+	st.Status, st.ResetAt, st.CheckedAt = core.StatusLimitReached, until, time.Now()
+	e.states.SetState(ctx, st)
+}
+
+type Report struct {
+	Today   []core.UsageTotal
+	Week    []core.UsageTotal
+	Windows []core.PlanWindow
+}
+
+func (e *Engine) Usage(ctx context.Context) (Report, error) {
+	now := time.Now()
+	y, m, d := now.Date()
+	var r Report
+	var err error
+	if r.Today, err = e.states.Totals(ctx, time.Date(y, m, d, 0, 0, 0, 0, now.Location())); err != nil {
+		return r, err
+	}
+	if r.Week, err = e.states.Totals(ctx, now.AddDate(0, 0, -7)); err != nil {
+		return r, err
+	}
+	r.Windows, err = e.states.Windows(ctx)
+	return r, err
+}
+
+func (e *Engine) isLimited(provider string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return time.Now().Before(e.limited[provider])
+}
+
+type recorder struct {
+	w    io.Writer
+	text strings.Builder
+}
+
+func (r *recorder) Activity(text string) {
+	if w, ok := r.w.(ports.ActivityWriter); ok {
+		w.Activity(text)
+	}
+}
+
+func (r *recorder) said() bool { return strings.TrimSpace(r.text.String()) != "" }
+
+func (r *recorder) Write(p []byte) (int, error) {
+	r.text.Write(p)
+	return r.w.Write(p)
+}
+
+func outcomeOf(ctx context.Context, err error) core.Outcome {
+	switch {
+	case err == nil:
+		return core.OutcomeOK
+	case ctx.Err() != nil:
+		return core.OutcomeCancelled
+	case errors.Is(err, core.ErrLimitReached):
+		return core.OutcomeLimit
+	default:
+		return core.OutcomeFailed
+	}
+}

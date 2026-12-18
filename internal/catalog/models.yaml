@@ -1,0 +1,79 @@
+# Models Zeus can pick, per provider. Ratings go from 1 to 5:
+#   quality - how well it does each step ("default" covers the rest)
+#   speed   - how fast it answers
+#   cost    - how much of the user's plan or credit it uses
+# Mid models must beat both ends somewhere, so their speed and cost are not
+# just the average of the top and the small model.
+# id is the value passed to the tool's model flag; empty means the tool's own default.
+
+- provider: claude
+  id: opus
+  name: Claude Opus
+  speed: 2
+  cost: 4
+  quality: {default: 5}
+- provider: claude
+  id: sonnet
+  name: Claude Sonnet
+  speed: 4
+  cost: 2
+  quality: {default: 4, architecture: 3}
+- provider: claude
+  id: haiku
+  name: Claude Haiku
+  speed: 5
+  cost: 1
+  quality: {default: 3, architecture: 2, explain: 4}
+
+# Copilot does not say which models the user's plan includes, so Zeus only uses
+# "auto", where Copilot picks a model the plan includes.
+- provider: copilot
+  id: auto
+  name: Copilot
+  speed: 4
+  cost: 2
+  quality: {default: 4, architecture: 3}
+
+- provider: codex
+  id: gpt-6.2-sol
+  name: GPT-6.2 Sol
+  speed: 4
+  cost: 2
+  quality: {default: 4}
+- provider: codex
+  id: gpt-6-luna
+  name: GPT-6 Luna
+  speed: 5
+  cost: 1
+  quality: {default: 3, explain: 4}
+
+# Antigravity model names depend on the account ("agy models"), so Zeus uses its default.
+- provider: antigravity
+  id: ""
+  name: default
+  speed: 4
+  cost: 2
+  quality: {default: 4}
+
+- provider: gemini
+  id: pro
+  name: Gemini Pro
+  speed: 4
+  cost: 2
+  quality: {default: 4}
+- provider: gemini
+  id: flash
+  name: Gemini Flash
+  speed: 5
+  cost: 1
+  quality: {default: 3, explain: 4}
+
+# OpenCode lists its models ("opencode models"). Every model it lists gets
+# these ratings, unless the catalog rates that model itself. They are rated as
+# free, as OpenCode's own models are.
+- provider: opencode
+  id: ""
+  name: listed
+  speed: 3
+  cost: 1
+  quality: {default: 3}

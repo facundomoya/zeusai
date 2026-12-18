@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"zeusai/internal/core"
 	"zeusai/internal/ports"
@@ -12,7 +13,6 @@ import (
 
 var _ ports.UsageStore = (*Store)(nil)
 
-// Record saves one provider call.
 func (s *Store) Record(ctx context.Context, u core.UsageRecord) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO usage (created_at, provider, model, outcome, duration_ms) VALUES (?, ?, ?, ?, ?)`,
@@ -23,7 +23,6 @@ func (s *Store) Record(ctx context.Context, u core.UsageRecord) error {
 	return nil
 }
 
-// State returns the last known state of a provider, or core.ErrNotFound.
 func (s *Store) State(ctx context.Context, provider string) (core.ProviderState, error) {
 	st := core.ProviderState{Provider: provider}
 	var resetAt, checkedAt string
@@ -45,7 +44,6 @@ func (s *Store) State(ctx context.Context, provider string) (core.ProviderState,
 	return st, nil
 }
 
-// SetState saves the state of a provider, replacing the previous one.
 func (s *Store) SetState(ctx context.Context, st core.ProviderState) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO provider_state (provider, status, access, plan, version, reset_at, checked_at)
@@ -58,4 +56,62 @@ func (s *Store) SetState(ctx context.Context, st core.ProviderState) error {
 		return fmt.Errorf("save provider state: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) Totals(ctx context.Context, since time.Time) ([]core.UsageTotal, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT provider, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(premium_requests)
+		 FROM events WHERE created_at >= ? GROUP BY provider ORDER BY provider`, formatTime(since))
+	if err != nil {
+		return nil, fmt.Errorf("read usage totals: %w", err)
+	}
+	defer rows.Close()
+	var totals []core.UsageTotal
+	for rows.Next() {
+		var t core.UsageTotal
+		if err := rows.Scan(&t.Provider, &t.Tasks, &t.InputTokens, &t.OutputTokens, &t.PremiumRequests); err != nil {
+			return nil, fmt.Errorf("read usage totals: %w", err)
+		}
+		totals = append(totals, t)
+	}
+	return totals, rows.Err()
+}
+
+func (s *Store) SetWindows(ctx context.Context, provider string, windows []core.PlanWindow) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("save plan windows: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plan_windows WHERE provider = ?`, provider); err != nil {
+		return fmt.Errorf("save plan windows: %w", err)
+	}
+	for _, w := range windows {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_windows (provider, name, used, reset_at) VALUES (?, ?, ?, ?)`,
+			provider, w.Name, w.Used, formatTime(w.ResetAt)); err != nil {
+			return fmt.Errorf("save plan windows: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) Windows(ctx context.Context) ([]core.PlanWindow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT provider, name, used, reset_at FROM plan_windows ORDER BY provider, name`)
+	if err != nil {
+		return nil, fmt.Errorf("read plan windows: %w", err)
+	}
+	defer rows.Close()
+	var windows []core.PlanWindow
+	for rows.Next() {
+		var w core.PlanWindow
+		var resetAt string
+		if err := rows.Scan(&w.Provider, &w.Name, &w.Used, &resetAt); err != nil {
+			return nil, fmt.Errorf("read plan windows: %w", err)
+		}
+		if w.ResetAt, err = parseTime(resetAt); err != nil {
+			return nil, fmt.Errorf("read plan windows: %w", err)
+		}
+		windows = append(windows, w)
+	}
+	return windows, rows.Err()
 }

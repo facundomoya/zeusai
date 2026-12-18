@@ -1,6 +1,7 @@
 # Binaries
 /zeusai
 /zeusai.exe
+/zeusai.exe~
 /dist/
 
 # Local data created while developing

@@ -1,5 +1,3 @@
-// Command zeusai routes each task to the best AI the user already has.
-// main is the only place that knows every piece and wires them together.
 package main
 
 import (
@@ -11,18 +9,19 @@ import (
 	"os/signal"
 	"path/filepath"
 
+	"github.com/charmbracelet/x/term"
+
 	"zeusai/internal/adapters/antigravity"
-	"zeusai/internal/adapters/apiagent"
 	"zeusai/internal/adapters/claude"
 	"zeusai/internal/adapters/codex"
 	"zeusai/internal/adapters/copilot"
 	"zeusai/internal/adapters/gemini"
 	"zeusai/internal/adapters/opencode"
 	"zeusai/internal/adapters/storage/config"
-	"zeusai/internal/adapters/storage/keyring"
 	"zeusai/internal/adapters/storage/sqlite"
 	"zeusai/internal/core"
 	"zeusai/internal/detector"
+	"zeusai/internal/engine"
 	"zeusai/internal/ports"
 	"zeusai/internal/registry"
 	"zeusai/internal/ui"
@@ -43,6 +42,9 @@ func run() error {
 	if *showVersion {
 		fmt.Println("zeusai", version)
 		return nil
+	}
+	if flag.NArg() > 0 {
+		return fmt.Errorf("zeusai takes no commands: type zeusai and choose init or config")
 	}
 
 	dir, err := dataDir()
@@ -68,47 +70,114 @@ func run() error {
 	providers.Register(gemini.Provider{})
 	providers.Register(codex.Provider{})
 	providers.Register(opencode.Provider{})
-	for _, p := range apiagent.All(keyring.Store{}) {
-		providers.Register(p)
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	fmt.Print(ui.Logo)
-	fmt.Printf(" AI task router  %s\n\n", version)
-	fmt.Println(" Scanning providers...")
-	fmt.Println()
-
-	results, err := detector.New(providers.All(), store).Scan(ctx)
-	if err != nil {
-		return err
+	detect := detector.New(providers.All(), store)
+	if !isTerminal() {
+		return printProviders(cfg, providers.All(), scanInBackground(ctx, detect))
 	}
-	if needsSetup(cfg, providers.All()) && isTerminal() {
-		if cfg, err = runSetup(ctx, cfg, providers.All(), results, configs, store); err != nil {
+	for {
+
+		scan := scanInBackground(ctx, detect)
+		choice, err := ui.RunStart(configured(cfg))
+		if err != nil || choice == ui.StartQuit {
+			return err
+		}
+		results, err := scan()
+		if err != nil {
+			return err
+		}
+		if choice == ui.StartInit {
+			quit, err := runMain(ctx, cfg, providers.All(), results, store)
+			if err != nil || quit {
+				return err
+			}
+			continue
+		}
+		for {
+			var searchAgain bool
+			if cfg, searchAgain, err = runSetup(ctx, cfg, providers.All(), results, configs, store); err != nil || !searchAgain {
+				break
+			}
+			fmt.Println(" Searching for AIs...")
+			if results, err = detect.Scan(ctx); err != nil {
+				break
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
-	for i, r := range results {
-		if pc, known := cfg.Providers[providers.All()[i].ID()]; known && !pc.Enabled {
-			r.State.Status = core.StatusDisabled
+}
+
+func scanInBackground(ctx context.Context, d *detector.Detector) func() ([]detector.Result, error) {
+	done := make(chan struct{})
+	var results []detector.Result
+	var err error
+	go func() {
+		results, err = d.Scan(ctx)
+		close(done)
+	}()
+	return func() ([]detector.Result, error) {
+		<-done
+		return results, err
+	}
+}
+
+func isTerminal() bool {
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+}
+
+func configured(cfg core.Config) bool {
+	for _, pc := range cfg.Providers {
+		if pc.Enabled {
+			return true
 		}
+	}
+	return false
+}
+
+func printProviders(cfg core.Config, providers []ports.Provider, scan func() ([]detector.Result, error)) error {
+	results, err := scan()
+	if err != nil {
+		return err
+	}
+	for _, r := range providerRows(cfg, providers, results) {
 		fmt.Println(ui.ProviderLine(r.Name, r.State))
 	}
-
-	fmt.Printf("\n Mode: %s    Priority: %s\n", cfg.Mode, cfg.Priority)
-
-	p, runner, ok := pickRunner(cfg, providers.All(), results)
-	if !ok {
-		fmt.Println(ui.Error("No provider is ready to run tasks. Install or sign in to one above."))
-		return nil
-	}
-	fmt.Println(" Type a task and press Enter. Type exit to quit.")
-	promptLoop(ctx, os.Stdin, os.Stdout, p, runner)
 	return nil
 }
 
-// dataDir returns the folder for zeusai.db and config.yaml, creating it if needed.
+func providerRows(cfg core.Config, providers []ports.Provider, results []detector.Result) []ui.ProviderRow {
+	rows := make([]ui.ProviderRow, len(results))
+	for i, r := range results {
+		if pc, known := cfg.Providers[providers[i].ID()]; known && !pc.Enabled {
+			r.State.Status = core.StatusDisabled
+		}
+		rows[i] = ui.ProviderRow{ID: providers[i].ID(), Name: r.Name, Website: providers[i].Website(), State: r.State}
+	}
+	return rows
+}
+
+func runMain(ctx context.Context, cfg core.Config, providers []ports.Provider, results []detector.Result, store *sqlite.Store) (bool, error) {
+	models, err := allModels(providers, results)
+	if err != nil {
+		return true, err
+	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		return true, fmt.Errorf("find current folder: %w", err)
+	}
+	info := ui.AppInfo{Version: version, Folder: workDir, Providers: providerRows(cfg, providers, results)}
+	on := func(id string) bool { return cfg.Providers[id].Enabled }
+	if list := candidates(providers, results, models, on); len(list) > 0 {
+		info.Tasks = engine.New(store, store, workDir, list, cfg.Tasks)
+	}
+	return ui.RunApp(ctx, info)
+}
+
 func dataDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
@@ -121,7 +190,6 @@ func dataDir() (string, error) {
 	return dir, nil
 }
 
-// loadConfig returns the saved config, or creates the default one on first run.
 func loadConfig(store ports.ConfigStore) (core.Config, error) {
 	cfg, err := store.Load()
 	if !errors.Is(err, core.ErrNotFound) {
