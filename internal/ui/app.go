@@ -92,7 +92,8 @@ type app struct {
 	taskNames     []string
 	tasksDone     int
 	frame         int
-	chatting      bool
+	dragging      bool
+	grab          int
 	sent          []string
 	recall        int
 	cancel        context.CancelFunc
@@ -165,6 +166,9 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, cmd
 		}
 	case tea.MouseMsg:
+		if a.onScrollbar(msg) {
+			return a, nil
+		}
 		var cmd tea.Cmd
 		a.output, cmd = a.output.Update(msg)
 		return a, cmd
@@ -232,10 +236,6 @@ func (a *app) submit() tea.Cmd {
 	}
 	a.recall = len(a.sent)
 	a.output.GotoBottom()
-	if !a.chatting {
-		a.chatting = true
-		a.layout()
-	}
 	defer a.refresh()
 	if prompt == "" {
 		a.approving = false
@@ -248,6 +248,9 @@ func (a *app) submit() tea.Cmd {
 	if strings.HasPrefix(prompt, "/") {
 		if reply := a.command(prompt, forgetAsked); reply != "" {
 			a.log.note(strings.TrimRight(reply, "\n"))
+		}
+		if prompt == "/clear" {
+			return tea.ClearScreen
 		}
 		return nil
 	}
@@ -327,7 +330,8 @@ func (a *app) command(prompt string, forgetAsked bool) string {
 		}
 		return green.Render("Copied the last answer. Paste it anywhere with Ctrl+V.") + "\n"
 	case name == "/clear":
-		a.log = nil
+		a.log, a.approving, a.job = nil, false, nil
+		a.log.note(welcome(a.info.Folder))
 		return ""
 	case name == "/move" && a.job != nil:
 		return Error("Build or cancel the plan first, then move.") + "\n"
@@ -381,18 +385,15 @@ func tick() tea.Cmd {
 
 func (a *app) layout() {
 	a.input.SetWidth(a.width - 6)
-	a.output.Width = a.width - 2
-	used := lipgloss.Height(a.header()) + a.input.Height() + 2 + 1
-	if p := a.providers(); p != "" {
-		used += lipgloss.Height(p)
-	}
-	a.output.Height = max(a.height-used, 1)
+	a.output.Width = a.width - 3
+	a.output.Height = max(a.height-a.input.Height()-2-1, 1)
 	a.refresh()
 }
 
 func (a *app) refresh() {
 	atBottom := a.output.AtBottom()
-	content := a.log.render(a.output.Width - 2)
+	width := a.output.Width - 2
+	content := a.intro(width) + "\n" + a.log.render(width)
 	if a.job != nil {
 		content = strings.TrimRight(content, "\n") + "\n\n" + a.progress()
 	}
@@ -402,52 +403,31 @@ func (a *app) refresh() {
 	}
 }
 
-func (a *app) header() string {
-	if a.chatting {
-		ready := 0
-		for _, p := range a.info.Providers {
-			if p.State.Status == core.StatusReady {
-				ready++
-			}
-		}
-		line := accent.Bold(true).Render("ZEUS") + "  " + accent.Render(filepath.Base(a.info.Folder)) + muted.Render("  "+a.info.Folder+"  ·  ") + green.Render(plural(ready, "AI")+" ready")
-		return box.Width(a.width - 2).Render(line)
-	}
+func (a *app) intro(width int) string {
 	info := muted.Render("AI task router  ") + a.info.Version
 	project := muted.Render("project ") + accent.Render(filepath.Base(a.info.Folder)) + muted.Render("  "+a.info.Folder)
-	content := lipgloss.JoinVertical(lipgloss.Center, accent.Render(strings.Trim(Logo, "\n")), "", info, project)
-	return box.Width(a.width - 2).Align(lipgloss.Center).Render(content)
-}
-
-func (a *app) providers() string {
-	if a.chatting {
-		return ""
-	}
+	header := lipgloss.JoinVertical(lipgloss.Center, accent.Render(strings.Trim(Logo, "\n")), "", info, project)
+	parts := []string{box.Width(width - 2).Align(lipgloss.Center).Render(header)}
 	var lines []string
 	for _, p := range a.info.Providers {
 		if p.State.Status == core.StatusReady || p.State.Status == core.StatusLimitReached {
 			lines = append(lines, ProviderLine(p.Name, p.State))
 		}
 	}
-	if len(lines) == 0 {
-		return ""
+	if len(lines) > 0 {
+		parts = append(parts, box.Width(width-2).Render(strings.Join(lines, "\n")))
 	}
-	return box.Width(a.width - 2).Render(strings.Join(lines, "\n"))
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 func (a *app) View() string {
 	if a.width == 0 {
 		return ""
 	}
-	parts := []string{a.header()}
-	if p := a.providers(); p != "" {
-		parts = append(parts, p)
-	}
-	parts = append(parts,
-		a.output.View(),
+	return lipgloss.JoinVertical(lipgloss.Left,
+		lipgloss.JoinHorizontal(lipgloss.Top, a.output.View(), a.scrollbar()),
 		box.Width(a.width-2).Render(a.input.View()),
 		keyHelp("Enter", "run", "Esc", "stop or back", "Up/Down", "earlier messages", "PgUp/PgDn", "scroll", "Ctrl+C", "quit"))
-	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 func welcome(folder string) string {

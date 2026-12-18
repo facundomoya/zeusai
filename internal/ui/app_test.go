@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -129,7 +130,7 @@ func TestQuestionIsAnsweredInOneStep(t *testing.T) {
 		t.Errorf("ran %v; a question must be answered by the planning step alone", ran)
 	}
 	view := plain(a.View())
-	for _, want := range []string{`ZEUS  shop  C:\projects\shop  ·  1 AI ready`, "Type what you want done in shop", "▌ You", "▌ explain the project", "▌ Zeus", "▌ Claude Code · Claude Opus · plan or answer", "▌ answer to explain the project (architecture)"} {
+	for _, want := range []string{`project shop  C:\projects\shop`, "Claude Code", "Type what you want done in shop", "▌ You", "▌ explain the project", "▌ Zeus", "▌ Claude Code · Claude Opus · plan or answer", "▌ answer to explain the project (architecture)"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -414,7 +415,7 @@ func TestMoveChangesTheProject(t *testing.T) {
 	submit(a, `/move "C:\Users\facu\my site"`)
 
 	view := plain(a.View())
-	if a.info.Folder != `C:\Users\facu\my site` || !strings.Contains(view, "Now working in my site") || !strings.Contains(view, "ZEUS  my site") || len(ran) != 0 {
+	if a.info.Folder != `C:\Users\facu\my site` || !strings.Contains(view, "Now working in my site") || !strings.Contains(view, "project my site") || len(ran) != 0 {
 		t.Errorf("folder %q; the header and the log must show the new project:\n%s", a.info.Folder, view)
 	}
 
@@ -441,23 +442,99 @@ func TestClearCleansTheScreen(t *testing.T) {
 	a := testApp(fakeTasks{ran: &ran})
 	submit(a, "explain the project")
 	finish(a)
-	submit(a, "/clear")
+	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/clear")})
+	_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil || fmt.Sprintf("%T", cmd()) != "tea.clearScreenMsg" {
+		t.Error("clear must redraw the whole terminal")
+	}
 
 	view := plain(a.View())
-	if strings.Contains(view, "answer to explain the project") || strings.Contains(view, "/clear") || !strings.Contains(view, "ZEUS  shop") {
-		t.Errorf("clear must empty the answers and keep the header:\n%s", view)
+	if strings.Contains(view, "answer to explain the project") || strings.Contains(view, "/clear") {
+		t.Errorf("clear must empty the answers:\n%s", view)
+	}
+	for _, want := range []string{"███████╗", "AI task router  0.1.0-dev", "Claude Code", "Type what you want done in shop"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("clear must go back to the starting screen, missing %q:\n%s", want, view)
+		}
 	}
 }
 
-func TestHeaderIsBigUntilTheFirstRequest(t *testing.T) {
+func TestScrollbarShowsWhereYouAreAndScrollsWhenClicked(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran})
-	if view := plain(a.View()); !strings.Contains(view, "███████╗") || !strings.Contains(view, "AI task router  0.1.0-dev") {
-		t.Errorf("before any request the big logo must show:\n%s", view)
-	}
 	submit(a, "/usage")
-	if view := plain(a.View()); strings.Contains(view, "███████╗") || !strings.Contains(view, "ZEUS  shop") {
-		t.Errorf("after the first request the header must be one line:\n%s", view)
+	for i := range 100 {
+		a.log.note(fmt.Sprintf("line %d", i))
+	}
+	a.refresh()
+	bar := a.output.Width
+	press := func(row int) {
+		a.Update(tea.MouseMsg{X: bar, Y: row, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	}
+	drag := func(x, row int) {
+		a.Update(tea.MouseMsg{X: x, Y: row, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	}
+	release := func() {
+		a.Update(tea.MouseMsg{X: bar, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease})
+	}
+
+	if !strings.HasSuffix(strings.Join(strings.Split(plain(a.scrollbar()), "\n"), ""), "┃") {
+		t.Fatal("at the bottom the thumb must be at the end of the bar")
+	}
+
+	top, size := a.thumb()
+	offset := a.output.YOffset
+	press(top + size - 1)
+	if a.output.YOffset != offset {
+		t.Errorf("pressing the yellow part must not jump, offset %d -> %d", offset, a.output.YOffset)
+	}
+	drag(bar-6, top+size-1-3)
+	if moved, _ := a.thumb(); moved != top-3 {
+		t.Errorf("dragging 3 rows up must move the thumb 3 rows, from %d to %d", top, moved)
+	}
+	release()
+	drag(bar, 0)
+	if moved, _ := a.thumb(); moved != top-3 {
+		t.Error("after letting go, moving the pointer must not scroll")
+	}
+
+	press(0)
+	if a.output.YOffset != 0 {
+		t.Errorf("pressing the bar above the yellow part must jump there, offset %d", a.output.YOffset)
+	}
+	drag(bar, a.output.Height+5)
+	if !a.output.AtBottom() {
+		t.Error("dragging below the bar must go to the bottom")
+	}
+	release()
+}
+
+func TestScrollbarIsEmptyWhenEverythingFits(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	if strings.TrimSpace(plain(a.scrollbar())) != "" {
+		t.Error("with nothing to scroll the bar must be empty")
+	}
+}
+
+func TestLogoStartsTheConversationAndScrollsWithIt(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	submit(a, "explain the project")
+	finish(a)
+	if view := plain(a.View()); !strings.Contains(view, "███████╗") || !strings.Contains(view, "answer to explain the project") {
+		t.Errorf("after the first request the logo must still be there:\n%s", view)
+	}
+	for i := range 60 {
+		a.log.note(fmt.Sprintf("line %d", i))
+	}
+	a.refresh()
+	if strings.Contains(plain(a.View()), "███████╗") {
+		t.Error("a long conversation must push the logo up")
+	}
+	a.output.GotoTop()
+	if !strings.Contains(plain(a.View()), "███████╗") {
+		t.Error("scrolling to the top must show the logo")
 	}
 }
 
