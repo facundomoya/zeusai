@@ -11,9 +11,8 @@ import (
 )
 
 const (
-	chipWidth   = 20
-	chipName    = chipWidth - 4
-	maxChipRows = 3
+	minChipWidth = 20
+	maxChipRows  = 3
 )
 
 var plusButton = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("220"))
@@ -48,21 +47,33 @@ func (a *app) attach(msg pickedMsg) {
 	a.layout()
 }
 
-func shortName(path string) string {
+func shortName(path string, size int) string {
 	name := []rune(filepath.Base(path))
-	if len(name) <= chipName {
+	if size = max(size, 1); len(name) <= size {
 		return string(name)
 	}
 	ext := []rune(filepath.Ext(string(name)))
-	if len(ext) > chipName/2 {
+	if len(ext) > size/2 {
 		ext = nil
 	}
-	return string(name[:chipName-1-len(ext)]) + "…" + string(ext)
+	return string(name[:size-1-len(ext)]) + "…" + string(ext)
 }
 
-func (a *app) perRow() int {
-	return max((a.width-5+1)/(chipWidth+1), 1)
+func (a *app) columns() []int {
+	width := a.width - 5
+	n := max((width+1)/(minChipWidth+1), 1)
+	room := width - (n - 1)
+	widths := make([]int, n)
+	for i := range widths {
+		widths[i] = room / n
+		if i < room%n {
+			widths[i]++
+		}
+	}
+	return widths
 }
+
+func (a *app) perRow() int { return len(a.columns()) }
 
 func (a *app) shownChips() int {
 	if most := a.perRow() * maxChipRows; len(a.files) > most {
@@ -75,16 +86,18 @@ func (a *app) chips() string {
 	if len(a.files) == 0 {
 		return ""
 	}
+	widths := a.columns()
 	var cells []string
-	for _, f := range a.files[:a.shownChips()] {
-		cells = append(cells, plusButton.Render(fmt.Sprintf(" %-*s ✕ ", chipName, shortName(f))))
+	for i, f := range a.files[:a.shownChips()] {
+		size := widths[i%len(widths)] - 4
+		cells = append(cells, plusButton.Render(fmt.Sprintf(" %-*s ✕ ", size, shortName(f, size))))
 	}
 	if more := len(a.files) - a.shownChips(); more > 0 {
-		cells = append(cells, plusButton.Render(fmt.Sprintf(" %-*s ", chipWidth-2, fmt.Sprintf("+%d more", more))))
+		cells = append(cells, plusButton.Render(fmt.Sprintf(" %-*s ", widths[len(cells)%len(widths)]-2, fmt.Sprintf("+%d more", more))))
 	}
 	var rows []string
 	for len(cells) > 0 {
-		n := min(a.perRow(), len(cells))
+		n := min(len(widths), len(cells))
 		rows = append(rows, strings.Join(cells[:n], " "))
 		cells = cells[n:]
 	}
@@ -117,11 +130,13 @@ func (a *app) onComposer(msg tea.MouseMsg) tea.Cmd {
 	if row >= a.chipRows() {
 		return nil
 	}
-	col := msg.X - 1
-	i := row*a.perRow() + col/(chipWidth+1)
-	if col >= 0 && col%(chipWidth+1) >= chipWidth-3 && col%(chipWidth+1) < chipWidth && i < a.shownChips() {
-		a.files = slices.Delete(a.files, i, i+1)
-		a.layout()
+	start := 1
+	for c, width := range a.columns() {
+		if i := row*a.perRow() + c; msg.X >= start+width-3 && msg.X < start+width && i < a.shownChips() {
+			a.files = slices.Delete(a.files, i, i+1)
+			a.layout()
+		}
+		start += width + 1
 	}
 	return nil
 }

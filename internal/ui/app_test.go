@@ -703,7 +703,7 @@ func TestPlusAddsFilesAsChipsThatCanBeRemoved(t *testing.T) {
 	if strings.Count(view, "✕") != 3 {
 		t.Errorf("want 3 chips with a cross:\n%s", view)
 	}
-	for _, want := range []string{"design.png", "a very long….pdf", "todo.txt"} {
+	for _, want := range []string{"design.png", "a very long", "todo.txt"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing chip %q:\n%s", want, view)
 		}
@@ -758,8 +758,29 @@ func TestShortNameKeepsTheExtension(t *testing.T) {
 		`C:\a\adasdasdasdasdasdasdas.txt`:   "adasdasdasd….txt",
 		`C:\a\archive.backup-of-everything`: "archive.backup-…",
 	} {
-		if got := shortName(path); got != want || len([]rune(got)) > chipName {
+		if got := shortName(path, 16); got != want || len([]rune(got)) > 16 {
 			t.Errorf("shortName(%q) = %q, want %q", path, got, want)
 		}
+	}
+}
+
+func TestChipsLineUpWithTheBoxOnEveryRow(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	for _, width := range []int{100, 87, 60, 30} {
+		a.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+		a.Update(pickedMsg{files: []string{`C:\a\one.txt`, `C:\a\two.png`, `C:\a\three.pdf`, `C:\a\four.md`, `C:\a\five.go`, `C:\a\six.txt`}})
+		lines := strings.Split(a.composer(), "\n")
+		box := []rune(plain(lines[a.chipRows()]))
+		left, right := slices.Index(box, '╭'), slices.Index(box, '╮')
+		for row := range a.chipRows() {
+			starts := len(lines[row]) - len(strings.TrimLeft(lines[row], " ")) - 1
+			ends := lipgloss.Width(lines[row]) - 1
+			full := row < a.chipRows()-1 || len(a.files)%a.perRow() == 0
+			if starts != left || (full && ends != right) {
+				t.Errorf("width %d row %d spans %d..%d, the box spans %d..%d", width, row, starts, ends, left, right)
+			}
+		}
+		a.files = nil
 	}
 }
