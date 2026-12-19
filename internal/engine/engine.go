@@ -31,6 +31,7 @@ var errNoAnswer = errors.New("it finished without saying anything")
 type Engine struct {
 	memory     ports.MemoryStore
 	states     ports.UsageStore
+	git        ports.VersionControl
 	dir        string
 	candidates []router.Candidate
 	tasks      map[core.TaskType]core.Assignment
@@ -39,8 +40,8 @@ type Engine struct {
 	limited map[string]time.Time
 }
 
-func New(memory ports.MemoryStore, states ports.UsageStore, dir string, candidates []router.Candidate, tasks map[core.TaskType]core.Assignment) *Engine {
-	return &Engine{memory: memory, states: states, dir: dir, candidates: candidates, tasks: tasks, limited: map[string]time.Time{}}
+func New(memory ports.MemoryStore, states ports.UsageStore, git ports.VersionControl, dir string, candidates []router.Candidate, tasks map[core.TaskType]core.Assignment) *Engine {
+	return &Engine{memory: memory, states: states, git: git, dir: dir, candidates: candidates, tasks: tasks, limited: map[string]time.Time{}}
 }
 
 func (e *Engine) Move(dir string) (string, error) {
@@ -80,14 +81,14 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		return core.Usage{}, err
 	}
 	prompt := job.prompt(task)
-	if task == core.TaskArchitecture {
+	if task == core.TaskUnderstand {
 		if prompt, err = e.recall(ctx, projectID, job.Request, prompt); err != nil {
 			return core.Usage{}, err
 		}
 	}
 
 	var files []string
-	if task == core.TaskArchitecture {
+	if task == core.TaskUnderstand {
 		files = job.Files
 	}
 	var usage core.Usage
@@ -110,10 +111,20 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		tried++
 		answer := &recorder{w: out}
 		var eventID int64
-		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, core.RunOptions{Commands: task == core.TaskTests, Files: files}, o, answer)
+		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, core.RunOptions{Commands: task == core.TaskVerify, Files: files}, o, answer)
 		if err == nil {
+			commits, message := task == core.TaskBuild || task == core.TaskVerify, ""
+			if commits {
+				message = job.commitMessage(task)
+			}
 			job.finish(task, answer.text.String())
-			if task == core.TaskExplain || job.Answered {
+			if job.Waiting == WaitApproval && task == core.TaskUnderstand {
+				e.saveSpec(job, out)
+			}
+			if commits {
+				e.commit(ctx, projectID, job, message, out)
+			}
+			if job.Next(task) == "" && job.Waiting == WaitNone {
 				return usage, e.remember(ctx, projectID, eventID, job.Request, o, answer.text.String())
 			}
 			return usage, nil

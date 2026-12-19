@@ -29,13 +29,13 @@ type TaskChoice struct {
 }
 
 var (
-	accessOrder = []core.Access{core.AccessSubscription, core.AccessFree, core.AccessPayPerUse, core.AccessUnknown}
+	accessOrder = []core.Access{core.AccessSubscription, core.AccessFree, core.AccessUnknown}
 
 	taskHelp = map[core.TaskType]string{
-		core.TaskArchitecture: "the first step of every request: answers your questions, or plans the change before any code is written",
-		core.TaskImplement:    "writes the code, following the plan you approved",
-		core.TaskTests:        "adds and runs tests for what was built, and fixes what fails",
-		core.TaskExplain:      "tells you briefly what was done and how to try it",
+		core.TaskUnderstand: "reads your request and the code, answers questions, asks what it needs, and writes a short plan or a spec",
+		core.TaskBuild:      "writes the test first and then the code, one task at a time",
+		core.TaskVerify:     "proves every check with tests, builds and linters, and sends what fails back to build",
+		core.TaskClose:      "tells you what was verified, what is pending and the next step",
 	}
 )
 
@@ -204,8 +204,6 @@ func accessLabel(a core.Access) string {
 		return green.Render(label)
 	case core.AccessSubscription:
 		return violet.Render(label)
-	case core.AccessPayPerUse:
-		return red.Render(label)
 	default:
 		return muted.Render(label)
 	}
@@ -275,17 +273,12 @@ func (m setupModel) View() string {
 	if len(m.ready) == 0 {
 		b.WriteString(red.Render("   No AI found yet.") + "\n")
 	}
-	payPerUse := false
 	for i, r := range m.ready {
 		state := red.Render("off")
 		if r.Enabled {
 			state = green.Render("on ")
 		}
 		line(i, fmt.Sprintf("%s  %-16s %s", state, r.Name, accessLabel(r.Access)))
-		payPerUse = payPerUse || (r.Enabled && r.Access == core.AccessPayPerUse)
-	}
-	if payPerUse {
-		b.WriteString(" " + red.Render("Pay-per-use AIs charge for every request.") + "\n")
 	}
 
 	if len(m.tasks) > 0 {

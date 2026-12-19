@@ -33,6 +33,11 @@ type Clipboard interface {
 	Copy(text string) error
 }
 
+type VersionControl interface {
+	Repo(ctx context.Context, dir string) bool
+	Commit(ctx context.Context, dir, message string) (bool, error)
+}
+
 type FilePicker interface {
 	Pick() ([]string, error)
 }

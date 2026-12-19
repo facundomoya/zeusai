@@ -15,7 +15,7 @@ func TestModels(t *testing.T) {
 		if m.Provider == "" || m.Name == "" || m.Quality["default"] == 0 {
 			t.Errorf("incomplete model: %+v", m)
 		}
-		for _, r := range []int{m.Speed, m.Cost, m.QualityFor(core.TaskImplement)} {
+		for _, r := range []int{m.Speed, m.Cost, m.QualityFor(core.TaskBuild)} {
 			if r < 1 || r > 5 {
 				t.Errorf("%s %s: rating %d is outside 1-5", m.Provider, m.Name, r)
 			}
@@ -24,8 +24,8 @@ func TestModels(t *testing.T) {
 }
 
 func TestQualityFor(t *testing.T) {
-	m := Model{Quality: map[core.TaskType]int{"default": 3, core.TaskExplain: 5}}
-	if m.QualityFor(core.TaskExplain) != 5 || m.QualityFor(core.TaskImplement) != 3 {
+	m := Model{Quality: map[core.TaskType]int{"default": 3, core.TaskClose: 5}}
+	if m.QualityFor(core.TaskClose) != 5 || m.QualityFor(core.TaskBuild) != 3 {
 		t.Errorf("QualityFor ignores the per-type rating or the default")
 	}
 }
@@ -43,7 +43,7 @@ func TestWithListed(t *testing.T) {
 		t.Fatalf("got %d models, want sonnet, rated and big-pickle: %+v", len(got), got)
 	}
 	added := got[2]
-	if added.ID != "opencode/big-pickle" || added.Name != "big-pickle" || added.Cost != 1 || added.QualityFor(core.TaskImplement) != 3 {
+	if added.ID != "opencode/big-pickle" || added.Name != "big-pickle" || added.Cost != 1 || added.QualityFor(core.TaskBuild) != 3 {
 		t.Errorf("listed model = %+v, want the template's ratings", added)
 	}
 	if got[0].Name != "Rated" {

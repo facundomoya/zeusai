@@ -29,3 +29,10 @@ func TestSplitCancelled(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestLinesSkipsBlankLines(t *testing.T) {
+	got := lines("/home/ana/a.png\n\n/home/ana/my notes.txt\n")
+	if !slices.Equal(got, []string{"/home/ana/a.png", "/home/ana/my notes.txt"}) {
+		t.Errorf("got %q", got)
+	}
+}

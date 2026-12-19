@@ -3,10 +3,10 @@ package core
 type TaskType string
 
 const (
-	TaskArchitecture TaskType = "architecture"
-	TaskImplement    TaskType = "implement"
-	TaskTests        TaskType = "tests"
-	TaskExplain      TaskType = "explain"
+	TaskUnderstand TaskType = "understand"
+	TaskBuild      TaskType = "build"
+	TaskVerify     TaskType = "verify"
+	TaskClose      TaskType = "close"
 )
 
-var TaskTypes = []TaskType{TaskArchitecture, TaskImplement, TaskTests, TaskExplain}
+var TaskTypes = []TaskType{TaskUnderstand, TaskBuild, TaskVerify, TaskClose}

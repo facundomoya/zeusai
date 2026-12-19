@@ -7,10 +7,9 @@ type Config struct {
 }
 
 type ProviderConfig struct {
-	Enabled   bool   `yaml:"enabled"`
-	Access    Access `yaml:"access,omitempty"`
-	Plan      string `yaml:"plan,omitempty"`
-	KeySource string `yaml:"key_source,omitempty"`
+	Enabled bool   `yaml:"enabled"`
+	Access  Access `yaml:"access,omitempty"`
+	Plan    string `yaml:"plan,omitempty"`
 }
 
 type Assignment struct {

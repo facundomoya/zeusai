@@ -108,7 +108,7 @@ func TestHelpScrollsInASmallTerminal(t *testing.T) {
 		seen += view
 		m = pressStart(m, tea.KeyDown)
 	}
-	for _, want := range []string{"███████╗", "/usage", "/clear", "Ctrl+C", "explain", "Up/Down scroll"} {
+	for _, want := range []string{"███████╗", "/usage", "/clear", "Ctrl+C", "close", "Up/Down scroll"} {
 		if !strings.Contains(seen, want) {
 			t.Errorf("scrolling help never shows %q", want)
 		}

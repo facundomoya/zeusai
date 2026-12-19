@@ -21,9 +21,6 @@ func elapsed(d time.Duration) string {
 }
 
 func stepName(task core.TaskType) string {
-	if task == core.TaskArchitecture {
-		return "plan or answer"
-	}
 	return words(string(task))
 }
 

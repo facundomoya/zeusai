@@ -17,7 +17,7 @@ import (
 	"zeusai/internal/adapters/codex"
 	"zeusai/internal/adapters/copilot"
 	"zeusai/internal/adapters/filepicker"
-	"zeusai/internal/adapters/gemini"
+	"zeusai/internal/adapters/git"
 	"zeusai/internal/adapters/opencode"
 	"zeusai/internal/adapters/sound"
 	"zeusai/internal/adapters/storage/config"
@@ -31,7 +31,7 @@ import (
 	"zeusai/internal/ui"
 )
 
-const version = "0.1.0-dev"
+var version = "0.1.0-dev"
 
 func main() {
 	if err := run(); err != nil {
@@ -71,7 +71,6 @@ func run() error {
 	providers.Register(claude.Provider{})
 	providers.Register(copilot.Provider{})
 	providers.Register(antigravity.Provider{})
-	providers.Register(gemini.Provider{})
 	providers.Register(codex.Provider{})
 	providers.Register(opencode.Provider{})
 
@@ -193,7 +192,7 @@ func runMain(ctx context.Context, cfg core.Config, providers []ports.Provider, r
 	info := ui.AppInfo{Version: version, Folder: workDir, Providers: providerRows(cfg, providers, results), Clipboard: clipboard.Clipboard{}, Files: filepicker.Picker{}}
 	on := func(id string) bool { return cfg.Providers[id].Enabled }
 	if list := candidates(providers, results, models, on); len(list) > 0 {
-		info.Tasks = engine.New(store, store, workDir, list, cfg.Tasks)
+		info.Tasks = engine.New(store, store, git.Git{}, workDir, list, cfg.Tasks)
 	}
 	return ui.RunApp(ctx, info)
 }

@@ -32,11 +32,27 @@ func (f fakeProvider) Detect(context.Context) (string, error) {
 }
 
 type fakeTasks struct {
-	err    error
-	plan   bool
-	ran    *[]core.TaskType
-	memory *[]core.Memory
-	noAI   bool
+	err     error
+	plan    bool
+	short   bool
+	ran     *[]core.TaskType
+	memory  *[]core.Memory
+	noAI    bool
+	commits *string
+	asks    bool
+	heard   *[]string
+}
+
+func (f fakeTasks) Commits(context.Context) (bool, bool, error) {
+	if f.commits == nil {
+		return true, false, nil
+	}
+	return *f.commits != "", *f.commits == "yes", nil
+}
+
+func (f fakeTasks) SetCommits(_ context.Context, on bool) error {
+	*f.commits = map[bool]string{true: "yes", false: "no"}[on]
+	return nil
 }
 
 func (f fakeTasks) Remember(_ context.Context, note string) error {
@@ -53,7 +69,7 @@ func (f fakeTasks) Forget(context.Context) error {
 
 func (f fakeTasks) Choice(task core.TaskType) (router.Option, bool) {
 	provider, model := "Copilot CLI", "Copilot"
-	if task == core.TaskArchitecture {
+	if task == core.TaskUnderstand {
 		provider, model = "Claude Code", "Claude Opus"
 	}
 	return router.Option{Candidate: router.Candidate{Provider: fakeProvider{provider}, Model: catalog.Model{Name: model}}}, !f.noAI
@@ -64,13 +80,30 @@ func (f fakeTasks) Run(_ context.Context, job *engine.Job, task core.TaskType, o
 	if f.err != nil {
 		return core.Usage{}, f.err
 	}
-	if task == core.TaskArchitecture {
-		job.Answered, job.Plan, job.Tasks = !f.plan, "the plan", []string{"Create the page", "Add the styles"}
+	if task == core.TaskUnderstand {
+		job.Answered, job.Spec, job.Tasks, job.Checks = !f.plan && !f.short, "the plan", []string{"Create the page", "Add the styles"}, []string{"the page opens"}
+		if f.plan {
+			job.Waiting = engine.WaitApproval
+		}
+		job.Short = f.short
+		if f.asks && job.Feedback == "" {
+			job.Answered, job.Waiting = false, engine.WaitAnswers
+			job.Questions = []engine.Question{{Text: "Which ODD?", Options: []string{"Outcome-Driven", "Observability-Driven"}}, {Text: "Where does it go?"}}
+		}
+		if f.heard != nil && job.Feedback != "" {
+			*f.heard = append(*f.heard, job.Feedback)
+		}
+	}
+	if task == core.TaskVerify {
+		job.Passed = 1
 	}
 	out.(ports.ActivityWriter).Activity("Reading index.html")
 	_, err := io.WriteString(out, "answer to "+job.Request+" ("+string(task)+")")
-	if task == core.TaskImplement {
+	if task == core.TaskBuild {
 		job.Done++
+		if job.Short {
+			job.Done = len(job.Tasks)
+		}
 	}
 	return core.Usage{InputTokens: 1200, OutputTokens: 80}, err
 }
@@ -102,7 +135,7 @@ func testApp(tasks Tasks) *app {
 		Version: "0.1.0-dev", Folder: `C:\projects\shop`, Tasks: tasks,
 		Providers: []ProviderRow{
 			{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}},
-			{Name: "Gemini CLI", Website: "geminicli.com", State: core.ProviderState{Status: core.StatusNotFound}},
+			{Name: "Codex CLI", Website: "chatgpt.com/codex", State: core.ProviderState{Status: core.StatusNotFound}},
 		},
 	})
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
@@ -133,16 +166,16 @@ func TestQuestionIsAnsweredInOneStep(t *testing.T) {
 	submit(a, "explain the project")
 	finish(a)
 
-	if len(ran) != 1 || a.approving || a.job != nil {
-		t.Errorf("ran %v; a question must be answered by the planning step alone", ran)
+	if len(ran) != 1 || (a.waiting() == engine.WaitApproval) || a.job != nil {
+		t.Errorf("ran %v; a question must be answered by the understand step alone", ran)
 	}
 	view := plain(a.View())
-	for _, want := range []string{`project shop  C:\projects\shop`, "Claude Code", "Type what you want done in shop", "▌ You", "▌ explain the project", "▌ Zeus", "▌ Claude Code · Claude Opus · plan or answer", "▌ answer to explain the project (architecture)"} {
+	for _, want := range []string{`project shop  C:\projects\shop`, "Claude Code", "Type what you want done in shop", "▌ You", "▌ explain the project", "▌ Zeus", "▌ Claude Code · Claude Opus · understand", "▌ answer to explain the project (understand)"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view is missing %q", want)
 		}
 	}
-	if strings.Contains(view, "Gemini CLI") {
+	if strings.Contains(view, "Codex CLI") {
 		t.Error("AIs that are not ready must not be listed")
 	}
 	if !strings.Contains(view, "Took ") || !strings.Contains(view, "1200 tokens in · 80 tokens out") {
@@ -156,26 +189,26 @@ func TestChangeWaitsForApprovalThenBuilds(t *testing.T) {
 
 	submit(a, "make a page")
 	finish(a)
-	if len(ran) != 1 || !a.approving || !strings.Contains(plain(a.View()), "Press Enter to build this plan") {
-		t.Fatalf("ran %v; a plan must wait for the user", ran)
+	if len(ran) != 1 || !(a.waiting() == engine.WaitApproval) || !strings.Contains(plain(a.View()), "Build this spec?") {
+		t.Fatalf("ran %v; a spec must wait for the user", ran)
 	}
 
 	pressKeys(a, tea.KeyEnter)
 	finish(a)
 
-	want := []core.TaskType{core.TaskArchitecture, core.TaskImplement, core.TaskImplement, core.TaskTests, core.TaskExplain}
-	if !slices.Equal(ran, want) || a.approving || a.job != nil {
+	want := []core.TaskType{core.TaskUnderstand, core.TaskBuild, core.TaskBuild, core.TaskVerify, core.TaskClose}
+	if !slices.Equal(ran, want) || (a.waiting() == engine.WaitApproval) || a.job != nil {
 		t.Errorf("ran %v, want %v and then nothing pending", ran, want)
 	}
 	history := plain(a.log.render(100))
-	for _, want := range []string{"implement  task 1 of 2: Create the page", "task 2 of 2: Add the styles", "answer to make a page (tests)", "Copilot · explain"} {
+	for _, want := range []string{"build  task 1 of 2: Create the page", "task 2 of 2: Add the styles", "answer to make a page (verify)", "Copilot · close"} {
 		if !strings.Contains(history, want) {
 			t.Errorf("history is missing %q", want)
 		}
 	}
 }
 
-func TestTypingChangesThePlan(t *testing.T) {
+func TestTypingChangesTheSpec(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran, plan: true})
 	submit(a, "make a page")
@@ -187,12 +220,12 @@ func TestTypingChangesThePlan(t *testing.T) {
 		t.Fatalf("job = %+v, want the same request with the changes", a.job)
 	}
 	finish(a)
-	if len(ran) != 2 || ran[1] != core.TaskArchitecture || !a.approving {
-		t.Errorf("ran %v; the plan must be made again and wait for approval", ran)
+	if len(ran) != 2 || ran[1] != core.TaskUnderstand || !(a.waiting() == engine.WaitApproval) {
+		t.Errorf("ran %v; the spec must be made again and wait for approval", ran)
 	}
 }
 
-func TestEscCancelsThePlan(t *testing.T) {
+func TestEscCancelsTheSpec(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran, plan: true})
 	submit(a, "make a page")
@@ -200,8 +233,8 @@ func TestEscCancelsThePlan(t *testing.T) {
 
 	_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyEsc})
 
-	if cmd != nil || a.approving || a.job != nil || !strings.Contains(plain(a.View()), "Plan cancelled.") {
-		t.Error("Esc must cancel the plan and stay on the main screen")
+	if cmd != nil || (a.waiting() == engine.WaitApproval) || a.job != nil || !strings.Contains(plain(a.View()), "Request cancelled.") {
+		t.Error("Esc must cancel the spec and stay on the main screen")
 	}
 	if pressKeys(a, tea.KeyEnter); len(ran) != 1 {
 		t.Error("Enter after cancelling must not build anything")
@@ -214,7 +247,7 @@ func TestWelcomeTellsWhatToDo(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran})
 	view := plain(a.View())
-	for _, want := range []string{"Type what you want done in shop", "you approve the plan"} {
+	for _, want := range []string{"Type what you want done in shop", "you approve the spec"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("welcome is missing %q", want)
 		}
@@ -240,7 +273,7 @@ func TestAppWithoutProvider(t *testing.T) {
 	if a.running {
 		t.Error("a task started with no provider")
 	}
-	for _, want := range []string{"No AI is ready", "Gemini CLI       geminicli.com", "choose config"} {
+	for _, want := range []string{"No AI is ready", "Codex CLI        chatgpt.com/codex", "choose config"} {
 		if !strings.Contains(a.View(), want) {
 			t.Errorf("the guide is missing %q", want)
 		}
@@ -343,7 +376,7 @@ func TestActivityShowsWhileTheAIWorks(t *testing.T) {
 	a := testApp(fakeTasks{ran: &ran})
 	submit(a, "explain the project")
 
-	if view := plain(a.View()); !strings.Contains(view, "plan or answer   Claude Opus") || !strings.Contains(view, "Thinking  0s") || !strings.Contains(view, "○ implement") {
+	if view := plain(a.View()); !strings.Contains(view, "understand       Claude Opus") || !strings.Contains(view, "Thinking  0s") || !strings.Contains(view, "○ build") {
 		t.Errorf("a step that just started must show the steps, thinking:\n%s", view)
 	}
 	a.Update(<-a.msgs)
@@ -363,15 +396,15 @@ func TestStepsAreCheckedOffAsTheyFinish(t *testing.T) {
 	finish(a)
 
 	view := plain(a.View())
-	if !strings.Contains(view, "✓ plan or answer   Claude Opus  0s") || !strings.Contains(view, "○ implement        Copilot  waiting for your OK") {
-		t.Errorf("after the plan, it must be checked and the next step wait for the user:\n%s", view)
+	if !strings.Contains(view, "✓ understand       Claude Opus  0s") || !strings.Contains(view, "○ build            Copilot  waiting for your OK") {
+		t.Errorf("after the spec, understand must be checked and the next step wait for the user:\n%s", view)
 	}
 
 	pressKeys(a, tea.KeyEnter)
 	finish(a)
 
 	view = plain(a.View())
-	for _, step := range []string{"✓ plan or answer", "✓ implement", "     ✓ Create the page", "     ✓ Add the styles", "✓ tests", "✓ explain"} {
+	for _, step := range []string{"✓ understand", "✓ build", "     ✓ Create the page", "     ✓ Add the styles", "✓ verify", "✓ close"} {
 		if !strings.Contains(view, step) {
 			t.Errorf("the finished list is missing %q:\n%s", step, view)
 		}
@@ -384,7 +417,7 @@ func TestFailedStepIsMarked(t *testing.T) {
 	submit(a, "make a page")
 	finish(a)
 
-	if view := plain(a.View()); !strings.Contains(view, "✗ plan or answer") || a.job != nil {
+	if view := plain(a.View()); !strings.Contains(view, "✗ understand") || a.job != nil {
 		t.Errorf("a failed step must be marked and the request end:\n%s", view)
 	}
 }
@@ -411,7 +444,7 @@ func TestStepWithoutAIUsesTheStepName(t *testing.T) {
 	a := testApp(fakeTasks{ran: &ran, noAI: true})
 	submit(a, "make a page")
 
-	if a.running || len(ran) != 0 || !strings.Contains(plain(a.log.render(100)), "No AI that is on can do the plan or answer step") {
+	if a.running || len(ran) != 0 || !strings.Contains(plain(a.log.render(100)), "No AI that is on can do the understand step") {
 		t.Errorf("a step with no AI must say so by its name:\n%s", plain(a.log.render(100)))
 	}
 }
@@ -432,14 +465,14 @@ func TestMoveChangesTheProject(t *testing.T) {
 	}
 }
 
-func TestMoveWaitsForThePlan(t *testing.T) {
+func TestMoveWaitsForTheRequest(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran, plan: true})
 	submit(a, "make a page")
 	finish(a)
 	submit(a, `/move C:\other`)
 
-	if a.info.Folder == `C:\other` || !strings.Contains(plain(a.View()), "Build or cancel the plan first") {
+	if a.info.Folder == `C:\other` || !strings.Contains(plain(a.View()), "Finish or cancel the request first") {
 		t.Error("moving must wait until the plan is built or cancelled")
 	}
 }
@@ -589,7 +622,7 @@ func TestZeusNamesTheAnswerOnceAboveEveryAI(t *testing.T) {
 	if strings.Count(history, "▌ Zeus") != 1 || strings.Count(history, "▌ You") != 1 {
 		t.Errorf("one request must show You once and Zeus once:\n%s", history)
 	}
-	for _, ai := range []string{"▌ Claude Code · Claude Opus · plan or answer", "▌ Copilot CLI · Copilot · implement", "▌ Copilot CLI · Copilot · tests", "▌ Copilot CLI · Copilot · explain"} {
+	for _, ai := range []string{"▌ Claude Code · Claude Opus · understand", "▌ Copilot CLI · Copilot · build", "▌ Copilot CLI · Copilot · verify", "▌ Copilot CLI · Copilot · close"} {
 		if !strings.Contains(history, ai) {
 			t.Errorf("missing %q:\n%s", ai, history)
 		}
@@ -635,7 +668,7 @@ func TestCopyTakesTheLastAnswer(t *testing.T) {
 	submit(a, "explain the project")
 	finish(a)
 	submit(a, "/copy")
-	if copied != "answer to explain the project (architecture)" || !strings.Contains(plain(a.View()), "Copied the last answer") {
+	if copied != "answer to explain the project (understand)" || !strings.Contains(plain(a.View()), "Copied the last answer") {
 		t.Errorf("copied %q, want the answer text alone", copied)
 	}
 }
@@ -782,5 +815,177 @@ func TestChipsLineUpWithTheBoxOnEveryRow(t *testing.T) {
 			}
 		}
 		a.files = nil
+	}
+}
+
+func TestShortPathBuildsWithoutAskingForOK(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran, short: true})
+	submit(a, "rename the button")
+	finish(a)
+
+	want := []core.TaskType{core.TaskUnderstand, core.TaskBuild, core.TaskVerify}
+	if !slices.Equal(ran, want) || a.job != nil {
+		t.Errorf("ran %v, want %v with no OK and no close", ran, want)
+	}
+	view := plain(a.View())
+	if !strings.Contains(view, "1 of 1 checks passed") || strings.Contains(view, "○ close") || strings.Contains(view, "✓ close") {
+		t.Errorf("the verify step must count the checks and close must not show:\n%s", view)
+	}
+	if !strings.Contains(plain(a.log.render(100)), "build  Create the page, Add the styles") {
+		t.Error("the build header must name every task")
+	}
+}
+
+func TestCommitQuestionIsAskedOncePerProject(t *testing.T) {
+	var ran []core.TaskType
+	commits := ""
+	a := testApp(fakeTasks{ran: &ran, short: true, commits: &commits})
+	submit(a, "rename the button")
+	finish(a)
+
+	view := plain(a.View())
+	if !a.askingCommits || len(ran) != 1 || !strings.Contains(view, "Commit after each finished task in shop?") || !strings.Contains(view, "waiting for your answer") {
+		t.Fatalf("the first build must wait for the commit answer, ran %v:\n%s", ran, view)
+	}
+	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	if !a.askingCommits || a.running {
+		t.Fatal("only Y or N answer the question")
+	}
+	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	finish(a)
+	if commits != "yes" || len(ran) != 3 || !strings.Contains(plain(a.View()), "Zeus will commit each finished task in shop.") {
+		t.Errorf("Y must save yes and build, commits %q ran %v", commits, ran)
+	}
+
+	submit(a, "rename the title")
+	finish(a)
+	if a.askingCommits || len(ran) != 6 {
+		t.Errorf("the question must not come back in the same project, ran %v", ran)
+	}
+}
+
+func TestEscCancelsTheCommitQuestion(t *testing.T) {
+	var ran []core.TaskType
+	commits := ""
+	a := testApp(fakeTasks{ran: &ran, short: true, commits: &commits})
+	submit(a, "rename the button")
+	finish(a)
+	a.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if a.askingCommits || a.job != nil || commits != "" || len(ran) != 1 {
+		t.Errorf("Esc must cancel the request without answering, commits %q ran %v", commits, ran)
+	}
+}
+
+func TestDraggingSelectsAndCopiesText(t *testing.T) {
+	var ran []core.TaskType
+	var copied string
+	a := testApp(fakeTasks{ran: &ran})
+	a.info.Clipboard = fakeClipboard{&copied}
+	submit(a, "explain the project")
+	finish(a)
+	lines := strings.Split(plain(a.output.View()), "\n")
+	row := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "answer to explain the project") })
+	if row < 0 {
+		t.Fatal("the answer is not on screen")
+	}
+	end := strings.Index(lines[row], "(understand)") + len("(understand)") - 1
+
+	a.Update(tea.MouseMsg{X: 0, Y: row, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	a.Update(tea.MouseMsg{X: end, Y: row, Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft})
+	if !strings.Contains(a.View(), selectedStyle.Render(strings.TrimRight(ansi.Cut(lines[row], 0, end+1), ""))) {
+		t.Error("the dragged text must be highlighted")
+	}
+	a.Update(tea.MouseMsg{X: end, Y: row, Action: tea.MouseActionRelease})
+
+	if copied != "answer to explain the project (understand)" || !strings.Contains(plain(a.View()), "Copied the selection") {
+		t.Errorf("copied %q, want the answer without the bar", copied)
+	}
+	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	if strings.Contains(plain(a.View()), "Copied the selection") {
+		t.Error("the notice must go away with the next key")
+	}
+}
+
+func TestCleanDropsTheScreenDecoration(t *testing.T) {
+	for in, want := range map[string]string{
+		" ▌ hello world   ":      "hello world",
+		" ▌ │   indented code │": "  indented code",
+		" ▌ ╭──────────╮":        "",
+		"plain": "plain",
+	} {
+		if got := clean(in); got != want {
+			t.Errorf("clean(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestQuestionBoxPicksAndTypesAnswers(t *testing.T) {
+	var ran []core.TaskType
+	var heard []string
+	a := testApp(fakeTasks{ran: &ran, asks: true, heard: &heard})
+	submit(a, "add an ODD section")
+	finish(a)
+
+	view := plain(a.View())
+	for _, want := range []string{"Question 1 of 2", "Which ODD?", "> ● Outcome-Driven", "○ Observability-Driven", "Up/Down to choose"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the question box is missing %q:\n%s", want, view)
+		}
+	}
+	pressKeys(a, tea.KeyDown)
+	if !strings.Contains(plain(a.View()), "> ● Observability-Driven") {
+		t.Fatal("Down must move to the next option")
+	}
+	pressKeys(a, tea.KeyEnter)
+	if !strings.Contains(plain(a.View()), "Where does it go?") || len(ran) != 1 {
+		t.Fatalf("Enter must answer and show the next question, ran %v", ran)
+	}
+	pressKeys(a, tea.KeyEnter)
+	if len(ran) != 1 {
+		t.Fatal("a question with no options needs typed text")
+	}
+	submit(a, "after SDD")
+	finish(a)
+
+	want := "Which ODD?\nObservability-Driven\n\nWhere does it go?\nafter SDD"
+	if len(ran) != 2 || ran[1] != core.TaskUnderstand || len(heard) != 1 || heard[0] != want {
+		t.Errorf("ran %v heard %q, want understand again with both answers", ran, heard)
+	}
+	if !strings.Contains(plain(a.log.render(100)), "after SDD") {
+		t.Error("the answers must show in the conversation")
+	}
+}
+
+func TestApprovalBoxCanCancelTheSpec(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran, plan: true})
+	submit(a, "make a page")
+	finish(a)
+	view := plain(a.View())
+	for _, want := range []string{"Build this spec?", "> ● Yes, build it", "○ No, cancel it", "type what to change in the spec"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the approval box is missing %q:\n%s", want, view)
+		}
+	}
+	pressKeys(a, tea.KeyDown, tea.KeyEnter)
+	if len(ran) != 1 || a.job != nil || !strings.Contains(plain(a.View()), "Request cancelled.") {
+		t.Errorf("No must cancel the spec, ran %v", ran)
+	}
+}
+
+func TestCommitBoxAnswersWithEnter(t *testing.T) {
+	var ran []core.TaskType
+	commits := ""
+	a := testApp(fakeTasks{ran: &ran, short: true, commits: &commits})
+	submit(a, "rename the button")
+	finish(a)
+	if !strings.Contains(plain(a.View()), "> ● Yes, commit each finished task") {
+		t.Fatal("the commit question must show as a box")
+	}
+	pressKeys(a, tea.KeyDown, tea.KeyEnter)
+	finish(a)
+	if commits != "no" || len(ran) != 3 {
+		t.Errorf("Down and Enter must answer no and build, commits %q ran %v", commits, ran)
 	}
 }

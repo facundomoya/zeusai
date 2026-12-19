@@ -49,7 +49,7 @@ func setupRows(cfg core.Config, providers []ports.Provider, results []detector.R
 		row := ui.SetupRow{
 			ID: p.ID(), Name: p.Name(), Website: p.Website(), State: results[i].State,
 			Access:  p.DefaultAccess(),
-			Enabled: ready && p.DefaultAccess() != core.AccessPayPerUse,
+			Enabled: ready,
 		}
 		if pc, known := cfg.Providers[p.ID()]; known {
 			row.Enabled, row.Access = pc.Enabled, pc.Access

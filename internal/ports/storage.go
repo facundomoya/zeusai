@@ -14,6 +14,8 @@ type MemoryStore interface {
 	Search(ctx context.Context, projectID int64, query string, limit int) ([]core.Memory, error)
 	Memories(ctx context.Context, projectID int64, kind core.MemoryKind, limit int) ([]core.Memory, error)
 	Forget(ctx context.Context, projectID int64) error
+	Commits(ctx context.Context, projectID int64) (known, on bool, err error)
+	SetCommits(ctx context.Context, projectID int64, on bool) error
 }
 
 type UsageStore interface {
@@ -28,9 +30,4 @@ type UsageStore interface {
 type ConfigStore interface {
 	Load() (core.Config, error)
 	Save(cfg core.Config) error
-}
-
-type SecretStore interface {
-	Get(name string) (string, error)
-	Set(name, value string) error
 }

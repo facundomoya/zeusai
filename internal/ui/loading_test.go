@@ -30,8 +30,8 @@ func TestSpinnerTurns(t *testing.T) {
 }
 
 func TestAnswerHeader(t *testing.T) {
-	want := " Claude Code · Claude Sonnet · plan or answer"
-	if got := AnswerHeader("Claude Code", "Claude Sonnet", core.TaskArchitecture); got != want {
+	want := " Claude Code · Claude Sonnet · understand"
+	if got := AnswerHeader("Claude Code", "Claude Sonnet", core.TaskUnderstand); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

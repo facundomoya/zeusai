@@ -21,6 +21,24 @@ type fakeMemory struct {
 	events   []core.Event
 	memories []core.Memory
 	dirs     []string
+	commits  *bool
+}
+
+func (f *fakeMemory) Commits(context.Context, int64) (bool, bool, error) {
+	return f.commits != nil, f.commits != nil && *f.commits, nil
+}
+func (f *fakeMemory) SetCommits(_ context.Context, _ int64, on bool) error {
+	f.commits = &on
+	return nil
+}
+
+type fakeGit struct{ messages *[]string }
+
+func (f fakeGit) Repo(context.Context, string) bool { return f.messages != nil }
+
+func (f fakeGit) Commit(_ context.Context, _, message string) (bool, error) {
+	*f.messages = append(*f.messages, message)
+	return true, nil
 }
 
 func (f *fakeMemory) ProjectID(_ context.Context, dir string) (int64, error) {
@@ -128,104 +146,30 @@ func candidate(ai fakeAI, model string, quality int) router.Candidate {
 }
 
 func newEngine(memory *fakeMemory, states *fakeStates, candidates ...router.Candidate) *Engine {
-	return New(memory, states, "C:/project", candidates, nil)
+	return New(memory, states, fakeGit{&[]string{}}, "C:/project", candidates, nil)
 }
 
 func run(e *Engine, request string) (string, error) {
 	var out strings.Builder
-	_, err := e.Run(context.Background(), NewJob(request), core.TaskArchitecture, &out)
+	_, err := e.Run(context.Background(), NewJob(request), core.TaskUnderstand, &out)
 	return out.String(), err
 }
 
 func TestChoiceUsesConfigThenRank(t *testing.T) {
 	var ran []string
 	ai := fakeAI{id: "a", ran: &ran}
-	e := New(&fakeMemory{}, &fakeStates{}, "C:/project",
+	e := New(&fakeMemory{}, &fakeStates{}, fakeGit{&[]string{}}, "C:/project",
 		[]router.Candidate{candidate(ai, "weak", 2), candidate(ai, "mid", 3), candidate(ai, "strong", 5)},
-		map[core.TaskType]core.Assignment{core.TaskImplement: {Provider: "a", Model: "weak"}})
+		map[core.TaskType]core.Assignment{core.TaskBuild: {Provider: "a", Model: "weak"}})
 
-	if c, _ := e.Choice(core.TaskImplement); c.Model.ID != "weak" {
-		t.Errorf("implement uses %s, want the one chosen in config", c.Model.ID)
+	if c, _ := e.Choice(core.TaskBuild); c.Model.ID != "weak" {
+		t.Errorf("build uses %s, want the one chosen in config", c.Model.ID)
 	}
-	if c, _ := e.Choice(core.TaskTests); c.Model.ID != "strong" {
+	if c, _ := e.Choice(core.TaskVerify); c.Model.ID != "strong" {
 		t.Errorf("tests uses %s, want the best ranked", c.Model.ID)
 	}
-	if _, ok := newEngine(&fakeMemory{}, &fakeStates{}).Choice(core.TaskTests); ok {
+	if _, ok := newEngine(&fakeMemory{}, &fakeStates{}).Choice(core.TaskVerify); ok {
 		t.Error("with no AI on there is no choice")
-	}
-}
-
-func TestJobGoesStepByStep(t *testing.T) {
-	var ran, prompts []string
-	ais := map[core.TaskType]fakeAI{
-		core.TaskArchitecture: {id: "planner", answer: "1. Add index.html\nTASK: Create the page\nTASK: Add the styles\nZEUS PLAN", ran: &ran, prompts: &prompts},
-		core.TaskImplement:    {id: "coder", answer: "Created index.html", ran: &ran, prompts: &prompts},
-		core.TaskTests:        {id: "tester", answer: "Checked the page, all good", ran: &ran, prompts: &prompts},
-		core.TaskExplain:      {id: "explainer", answer: "Hice una página.", ran: &ran, prompts: &prompts},
-	}
-	var candidates []router.Candidate
-	tasks := map[core.TaskType]core.Assignment{}
-	for task, ai := range ais {
-		candidates = append(candidates, candidate(ai, "m", 3))
-		tasks[task] = core.Assignment{Provider: ai.id, Model: "m"}
-	}
-	memory := &fakeMemory{}
-	e := New(memory, &fakeStates{}, "C:/project", candidates, tasks)
-	job := NewJob("make a page")
-	ctx := context.Background()
-
-	if _, err := e.Run(ctx, job, core.TaskArchitecture, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if job.Answered || !strings.HasPrefix(job.Plan, "1. Add index.html") || strings.Join(job.Tasks, "|") != "Create the page|Add the styles" {
-		t.Fatalf("job = %+v, want a plan with its tasks waiting for approval", job)
-	}
-	for _, task := range BuildSteps {
-		for {
-			if _, err := e.Run(ctx, job, task, io.Discard); err != nil {
-				t.Fatal(err)
-			}
-			if task != core.TaskImplement || !job.TasksLeft() {
-				break
-			}
-		}
-	}
-
-	if strings.Join(ran, " ") != "planner/m coder/m coder/m tester/m commands explainer/m" {
-		t.Errorf("ran %v, want each step done by its own AI, and commands allowed only for tests", ran)
-	}
-	for i, want := range []string{"Do only this task now: Create the page", "Do only this task now: Add the styles\nThese tasks are already done: Create the page", "What the implementation step reported:\nCreated index.html\nCreated index.html", "What the testing step reported:\nChecked the page, all good"} {
-		if !strings.Contains(prompts[i+1], want) {
-			t.Errorf("call %d prompt is missing %q:\n%s", i+2, want, prompts[i+1])
-		}
-	}
-	if !strings.Contains(prompts[1], "The approved plan:\n1. Add index.html") {
-		t.Errorf("the implement step must get the plan:\n%s", prompts[1])
-	}
-	if !strings.Contains(prompts[0], "do not change any files") || strings.Contains(prompts[0], "The approved plan") {
-		t.Errorf("the planning prompt must ask for a plan only:\n%s", prompts[0])
-	}
-	if len(memory.events) != 5 || memory.events[1].TaskType != "implement" || memory.events[1].Prompt != "make a page" {
-		t.Errorf("events = %+v, want one per step with the user's request", memory.events)
-	}
-	if len(memory.memories) != 1 || !strings.Contains(memory.memories[0].Content, "Result: Hice una página.") || memory.memories[0].EventID != 5 {
-		t.Errorf("memories = %+v, want only the final explanation remembered", memory.memories)
-	}
-}
-
-func TestFeedbackRevisesThePlan(t *testing.T) {
-	var ran, prompts []string
-	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(fakeAI{id: "a", answer: "Plan B\nZEUS PLAN", ran: &ran, prompts: &prompts}, "m", 3))
-	job := NewJob("make a page")
-	job.Plan, job.Feedback = "Plan A", "use blue"
-
-	e.Run(context.Background(), job, core.TaskArchitecture, io.Discard)
-
-	if !strings.Contains(prompts[0], "Your previous plan:\nPlan A\n\nThe user asked for these changes to it:\nuse blue") {
-		t.Errorf("prompt = %q, want the old plan and the changes", prompts[0])
-	}
-	if job.Plan != "Plan B" || job.Feedback != "" {
-		t.Errorf("job = %+v, want the new plan and no pending changes", job)
 	}
 }
 
@@ -249,13 +193,13 @@ func TestRunRecordsEveryOutcome(t *testing.T) {
 			memory := &fakeMemory{}
 			e := newEngine(memory, &fakeStates{}, candidate(fakeAI{id: "a", answer: "done", err: tt.err, ran: &ran}, "sonnet", 4))
 
-			usage, err := e.Run(tt.ctx, NewJob("fix the bug"), core.TaskArchitecture, io.Discard)
+			usage, err := e.Run(tt.ctx, NewJob("fix the bug"), core.TaskUnderstand, io.Discard)
 
 			if !errors.Is(err, tt.err) || len(memory.events) != 1 {
 				t.Fatalf("err = %v with %d events, want %v with 1", err, len(memory.events), tt.err)
 			}
 			e0 := memory.events[0]
-			if e0.Outcome != tt.want || e0.ProjectID != 7 || e0.Provider != "a" || e0.Model != "sonnet" || e0.TaskType != "architecture" || !reflect.DeepEqual(e0.Usage, usage) {
+			if e0.Outcome != tt.want || e0.ProjectID != 7 || e0.Provider != "a" || e0.Model != "sonnet" || e0.TaskType != "understand" || !reflect.DeepEqual(e0.Usage, usage) {
 				t.Errorf("event = %+v", e0)
 			}
 		})
@@ -359,7 +303,7 @@ func TestMemoryCarriesWorkToTheNextAI(t *testing.T) {
 	run(e, "how does the login work")
 
 	if !strings.HasPrefix(prompts[0], "Context from Zeus about earlier work in this project, possibly done by other AIs:\n\n[Note from the user]\nUse tabs.\n\nThe task:\n") || !strings.HasSuffix(prompts[0], "The request:\nwhere is the login") {
-		t.Errorf("first prompt = %q, want the note before the planning step", prompts[0])
+		t.Errorf("first prompt = %q, want the note before the understand step", prompts[0])
 	}
 	if !strings.Contains(prompts[1], "[Earlier task]\nTask: where is the login\nDone by: AI a, model m\nResult: The login lives in auth.go") {
 		t.Errorf("second prompt = %q, want the earlier answer before the new request", prompts[1])
@@ -409,14 +353,6 @@ func TestSilentAIIsFollowedByTheNext(t *testing.T) {
 	}
 }
 
-func TestPlanWithoutTasksIsOneTask(t *testing.T) {
-	job := NewJob("make a page")
-	job.finish(core.TaskArchitecture, "Edit index.html\nZEUS PLAN")
-	if strings.Join(job.Tasks, "|") != "make a page" || !job.TasksLeft() {
-		t.Errorf("tasks = %v, want the whole request as one task", job.Tasks)
-	}
-}
-
 func TestMoveChangesTheProject(t *testing.T) {
 	t.Chdir(t.TempDir())
 	target := t.TempDir()
@@ -447,7 +383,7 @@ func TestJobFindsAttachedFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e := New(&fakeMemory{}, &fakeStates{}, dir, nil, nil)
+	e := New(&fakeMemory{}, &fakeStates{}, fakeGit{&[]string{}}, dir, nil, nil)
 
 	job, err := e.Job(`@design.png build this screen @"my notes.txt"`)
 	if err != nil {
@@ -468,35 +404,261 @@ func TestJobFindsAttachedFiles(t *testing.T) {
 	}
 }
 
-func TestOnlyThePlanReadsFilesWithAnAIThatCanReadThem(t *testing.T) {
+func TestOnlyUnderstandReadsFilesWithAnAIThatCanReadThem(t *testing.T) {
 	var ran, prompts []string
-	blind := fakeAI{id: "blind", answer: "PLAN " + PlanMarker, ran: &ran, prompts: &prompts}
-	seeing := seeingAI{fakeAI{id: "seeing", answer: "PLAN " + PlanMarker, ran: &ran, prompts: &prompts}}
+	blind := fakeAI{id: "blind", answer: "SPEC " + SpecMarker, ran: &ran, prompts: &prompts}
+	seeing := seeingAI{fakeAI{id: "seeing", answer: "SPEC " + SpecMarker, ran: &ran, prompts: &prompts}}
 	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(blind, "m", 5), router.Candidate{Provider: seeing, Runner: seeing, Model: catalog.Model{ID: "m", Name: "m", Speed: 3, Cost: 3, Quality: map[core.TaskType]int{"default": 1}}})
 	job := NewJob("build this screen")
 	job.Files = []string{`C:\pics\design.png`, `C:\pics\notes.txt`}
 
-	if _, err := e.Run(context.Background(), job, core.TaskArchitecture, io.Discard); err != nil {
+	if _, err := e.Run(context.Background(), job, core.TaskUnderstand, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Run(context.Background(), job, core.TaskImplement, io.Discard); err != nil {
+	if _, err := e.Run(context.Background(), job, core.TaskBuild, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(ran, ", "); got != "seeing/m, file design.png, file notes.txt, blind/m" {
-		t.Errorf("ran %s, want the plan by the AI that reads images, and no files after it", got)
+		t.Errorf("ran %s, want understand done by the AI that reads images, and no files after it", got)
 	}
 	if !strings.Contains(prompts[0], `C:\pics\design.png`) || strings.Contains(prompts[1], "design.png") {
-		t.Error("only the plan prompt must list the files")
+		t.Error("only the understand prompt must list the files")
 	}
 }
 
-func TestPlanFailsWhenNoAICanReadTheFiles(t *testing.T) {
+func TestUnderstandFailsWhenNoAICanReadTheFiles(t *testing.T) {
 	var ran []string
 	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(fakeAI{id: "blind", answer: "x", ran: &ran}, "m", 5))
 	job := NewJob("summarize it")
 	job.Files = []string{`C:\docs\report.pdf`}
-	_, err := e.Run(context.Background(), job, core.TaskArchitecture, io.Discard)
+	_, err := e.Run(context.Background(), job, core.TaskUnderstand, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "none of your AIs can read") || len(ran) != 0 {
 		t.Errorf("got %v, ran %v", err, ran)
+	}
+}
+
+func stepEngine(t *testing.T, memory *fakeMemory, git fakeGit, answers map[core.TaskType]string, ran, prompts *[]string) *Engine {
+	var candidates []router.Candidate
+	tasks := map[core.TaskType]core.Assignment{}
+	for task, answer := range answers {
+		ai := fakeAI{id: string(task), answer: answer, ran: ran, prompts: prompts}
+		candidates = append(candidates, candidate(ai, "m", 3))
+		tasks[task] = core.Assignment{Provider: ai.id, Model: "m"}
+	}
+	return New(memory, &fakeStates{}, git, t.TempDir(), candidates, tasks)
+}
+
+func runAll(t *testing.T, e *Engine, job *Job, from core.TaskType) {
+	for task := from; task != ""; task = job.Next(task) {
+		if _, err := e.Run(context.Background(), job, task, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSpecPathWaitsForApprovalThenBuildsVerifiesAndCloses(t *testing.T) {
+	var ran, prompts []string
+	memory := &fakeMemory{}
+	e := stepEngine(t, memory, fakeGit{&[]string{}}, map[core.TaskType]string{
+		core.TaskUnderstand: "1. Add index.html\nTASK: Create the page\nTASK: Add the styles\nCHECK: the page opens\nZEUS SPEC",
+		core.TaskBuild:      "Created index.html",
+		core.TaskVerify:     "PASS: the page opens",
+		core.TaskClose:      "Hice una página.",
+	}, &ran, &prompts)
+	job := NewJob("make a page")
+
+	runAll(t, e, job, core.TaskUnderstand)
+	if job.Waiting != WaitApproval || job.Next(core.TaskUnderstand) != "" || strings.Join(job.Tasks, "|") != "Create the page|Add the styles" || strings.Join(job.Checks, "|") != "the page opens" {
+		t.Fatalf("job = %+v, want a spec with tasks and checks waiting for approval", job)
+	}
+	saved, err := os.ReadFile(filepath.Join(e.dir, job.SpecFile))
+	if err != nil || !strings.HasPrefix(string(saved), "Request:\nmake a page\n\n1. Add index.html") || !strings.HasPrefix(job.SpecFile, filepath.Join(".zeus", "specs")) || !strings.HasSuffix(job.SpecFile, "-make-a-page.md") {
+		t.Errorf("spec file %q = %q, %v", job.SpecFile, saved, err)
+	}
+
+	job.Waiting = WaitNone
+	runAll(t, e, job, core.TaskBuild)
+	if got := strings.Join(ran, " "); got != "understand/m build/m build/m verify/m commands close/m" {
+		t.Errorf("ran %s, want each step by its own AI and commands only to verify", got)
+	}
+	for i, want := range []string{"Do only this task now: Create the page\nWrite or update the test for it first", "These tasks are already done: Create the page", "The checks:\nthe page opens", "What the verify step reported:\nPASS: the page opens"} {
+		if !strings.Contains(prompts[i+1], want) {
+			t.Errorf("call %d prompt is missing %q:\n%s", i+2, want, prompts[i+1])
+		}
+	}
+	if job.Passed != 1 || job.Failed != 0 || len(memory.events) != 5 || memory.events[1].TaskType != "build" {
+		t.Errorf("job %+v events %+v", job, memory.events)
+	}
+	if len(memory.memories) != 1 || !strings.Contains(memory.memories[0].Content, "Result: Hice una página.") {
+		t.Errorf("memories = %+v, want only the close step remembered", memory.memories)
+	}
+}
+
+func TestShortPathBuildsInOneCallAndSkipsClose(t *testing.T) {
+	var ran, prompts []string
+	memory := &fakeMemory{}
+	e := stepEngine(t, memory, fakeGit{&[]string{}}, map[core.TaskType]string{
+		core.TaskUnderstand: "TASK: rename it\nTASK: update its test\nCHECK: the button says Send\nZEUS SHORT",
+		core.TaskBuild:      "renamed",
+		core.TaskVerify:     "PASS: the button says Send",
+		core.TaskClose:      "never",
+	}, &ran, &prompts)
+	job := NewJob("rename the button")
+
+	runAll(t, e, job, core.TaskUnderstand)
+
+	if got := strings.Join(ran, " "); got != "understand/m build/m verify/m commands" {
+		t.Errorf("ran %s, want one build call, no OK and no close", got)
+	}
+	if !strings.Contains(prompts[1], "do all its tasks now: rename it, update its test") || job.SpecFile != "" {
+		t.Errorf("the build prompt must hold every task:\n%s", prompts[1])
+	}
+	if len(memory.memories) != 1 || !strings.Contains(memory.memories[0].Content, "PASS: the button says Send") {
+		t.Errorf("memories = %+v, want the verify report remembered", memory.memories)
+	}
+}
+
+func TestQuestionsWaitForTheUsersAnswers(t *testing.T) {
+	var ran, prompts []string
+	e := stepEngine(t, &fakeMemory{}, fakeGit{&[]string{}}, map[core.TaskType]string{core.TaskUnderstand: "Which color?\nZEUS QUESTIONS"}, &ran, &prompts)
+	job := NewJob("make a page")
+	runAll(t, e, job, core.TaskUnderstand)
+	if job.Waiting != WaitAnswers || job.Next(core.TaskUnderstand) != "" {
+		t.Fatalf("job = %+v, want it waiting for answers", job)
+	}
+	job.Feedback = "blue"
+	runAll(t, e, job, core.TaskUnderstand)
+	if !strings.Contains(prompts[1], "Your previous reply:\nWhich color?\n\nThe user replied:\nblue") || job.Feedback != "" {
+		t.Errorf("prompt = %q, want the questions and the answers", prompts[1])
+	}
+}
+
+func TestAnswerEndsTheJob(t *testing.T) {
+	job := NewJob("what does main.go do?")
+	job.finish(core.TaskUnderstand, "It starts the server.")
+	if !job.Answered || job.Next(core.TaskUnderstand) != "" {
+		t.Errorf("job = %+v, want it answered", job)
+	}
+}
+
+func TestFailedChecksGoBackToBuildAtMostTwice(t *testing.T) {
+	job := NewJob("make a page")
+	job.finish(core.TaskUnderstand, "TASK: page\nCHECK: it opens\nZEUS SHORT")
+	job.finish(core.TaskBuild, "done")
+	var steps []core.TaskType
+	for range 3 {
+		job.finish(core.TaskVerify, "PASS: it has a title\nFAIL: it opens - 404")
+		steps = append(steps, job.Next(core.TaskVerify))
+		if job.Fixing && !strings.Contains(job.prompt(core.TaskBuild), "Fix the code so they pass") {
+			t.Errorf("the fixing prompt must ask to fix the checks:\n%s", job.prompt(core.TaskBuild))
+		}
+		if job.Fixing {
+			job.finish(core.TaskBuild, "fixed")
+			steps = append(steps, job.Next(core.TaskBuild))
+		}
+	}
+	want := []core.TaskType{core.TaskBuild, core.TaskVerify, core.TaskBuild, core.TaskVerify, ""}
+	if !slices.Equal(steps, want) || job.Round != 2 || job.Done != 1 || job.Passed != 1 || job.Failed != 1 {
+		t.Errorf("steps %v, job %+v", steps, job)
+	}
+}
+
+func TestCommitsFollowTheProjectChoiceOrTheRequest(t *testing.T) {
+	yes, no := true, false
+	for _, tt := range []struct {
+		name    string
+		saved   *bool
+		request string
+		want    string
+	}{
+		{"project says yes", &yes, "", "Create the page, Add the styles|add the tests for the checks"},
+		{"project says no", &no, "", ""},
+		{"not asked yet", nil, "", ""},
+		{"request says yes", &no, "COMMITS: yes", "Create the page, Add the styles|add the tests for the checks"},
+		{"request says no", &yes, "COMMITS: no", ""},
+	} {
+		var ran, prompts, messages []string
+		e := stepEngine(t, &fakeMemory{commits: tt.saved}, fakeGit{&messages}, map[core.TaskType]string{
+			core.TaskUnderstand: "TASK: Create the page\nTASK: Add the styles\n" + tt.request + "\nZEUS SHORT",
+			core.TaskBuild:      "done",
+			core.TaskVerify:     "PASS: ok",
+			core.TaskClose:      "ok",
+		}, &ran, &prompts)
+		runAll(t, e, NewJob("make a page"), core.TaskUnderstand)
+		if got := strings.Join(messages, "|"); got != tt.want {
+			t.Errorf("%s: committed %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestSetCommitsIsSavedForTheProject(t *testing.T) {
+	memory := &fakeMemory{}
+	e := newEngine(memory, &fakeStates{})
+	if known, _, _ := e.Commits(context.Background()); known {
+		t.Fatal("a new project has no answer yet")
+	}
+	e.SetCommits(context.Background(), true)
+	if known, on, _ := e.Commits(context.Background()); !known || !on {
+		t.Error("the answer must be saved")
+	}
+}
+
+func TestEveryStepAnswersInTheRequestLanguage(t *testing.T) {
+	job := NewJob("cambiá el color")
+	job.finish(core.TaskUnderstand, "TASK: color\nCHECK: es amarillo\nZEUS SPEC")
+	for _, task := range core.TaskTypes {
+		if !strings.Contains(job.prompt(task), "including your progress notes, in the language of the request.\n\nThe request:\ncambiá el color") {
+			t.Errorf("the %s prompt must ask for the request's language", task)
+		}
+	}
+}
+
+func TestCommitErrorIsOneLine(t *testing.T) {
+	var out strings.Builder
+	e := newEngine(&fakeMemory{commits: new(bool)}, &fakeStates{})
+	e.git = failingGit{}
+	job := NewJob("x")
+	on := true
+	job.Commits = &on
+	e.commit(context.Background(), 7, job, "x", &out)
+	if out.String() != "\n\nZeus could not commit: fatal: not a git repository\n" {
+		t.Errorf("out = %q", out.String())
+	}
+}
+
+type failingGit struct{}
+
+func (failingGit) Repo(context.Context, string) bool { return true }
+
+func (failingGit) Commit(context.Context, string, string) (bool, error) {
+	return false, errors.New("fatal: not a git repository\n")
+}
+
+func TestNoGitMeansNoQuestionAndNoCommits(t *testing.T) {
+	yes := true
+	var ran, prompts []string
+	e := stepEngine(t, &fakeMemory{commits: &yes}, fakeGit{}, map[core.TaskType]string{
+		core.TaskUnderstand: "TASK: rename it\nCOMMITS: yes\nZEUS SHORT",
+		core.TaskBuild:      "done",
+		core.TaskVerify:     "PASS: ok",
+	}, &ran, &prompts)
+	if known, on, _ := e.Commits(context.Background()); !known || on {
+		t.Error("a folder without git needs no answer and never commits")
+	}
+	runAll(t, e, NewJob("rename it"), core.TaskUnderstand)
+}
+
+func TestQuestionsCarryTheirOptions(t *testing.T) {
+	job := NewJob("add an ODD section")
+	job.finish(core.TaskUnderstand, "I need two answers.\nQUESTION: Which ODD?\nOPTION: Outcome-Driven Development\nOPTION: Observability-Driven Development\nQUESTION: Where does it go?\nZEUS QUESTIONS")
+	want := []Question{
+		{Text: "Which ODD?", Options: []string{"Outcome-Driven Development", "Observability-Driven Development"}},
+		{Text: "Where does it go?"},
+	}
+	if job.Waiting != WaitAnswers || !reflect.DeepEqual(job.Questions, want) {
+		t.Errorf("questions = %+v, want %+v", job.Questions, want)
+	}
+	if !strings.Contains(job.prompt(core.TaskUnderstand), "starting with \"OPTION: \"") {
+		t.Error("the understand prompt must ask for options")
 	}
 }

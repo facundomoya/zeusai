@@ -33,21 +33,6 @@ func Run(ctx context.Context, name string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-func Stream(ctx context.Context, out io.Writer, name string, args ...string) error {
-	cmd := command(ctx, name, args...)
-	cmd.Stdout = out
-	cmd.Stderr = out
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrNotFound) {
-		return fmt.Errorf("%s: %w", name, core.ErrNotFound)
-	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
-	}
-	return nil
-}
-
 func JSONLines(ctx context.Context, out io.Writer, input string, env []string, handle func(event []byte), name string, args ...string) error {
 	var stderr bytes.Buffer
 	cmd := command(ctx, name, args...)

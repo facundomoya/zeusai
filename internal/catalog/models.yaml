@@ -17,13 +17,13 @@
   name: Claude Sonnet
   speed: 4
   cost: 2
-  quality: {default: 4, architecture: 3}
+  quality: {default: 4, understand: 3}
 - provider: claude
   id: haiku
   name: Claude Haiku
   speed: 5
   cost: 1
-  quality: {default: 3, architecture: 2, explain: 4}
+  quality: {default: 3, understand: 2, close: 4}
 
 # Copilot does not say which models the user's plan includes, so Zeus only uses
 # "auto", where Copilot picks a model the plan includes.
@@ -32,20 +32,16 @@
   name: Copilot
   speed: 4
   cost: 2
-  quality: {default: 4, architecture: 3}
+  quality: {default: 4, understand: 3}
 
+# Codex rejects models the ChatGPT plan does not include, and it cannot list
+# them, so Zeus uses the model Codex picks by default.
 - provider: codex
-  id: gpt-6.2-sol
-  name: GPT-6.2 Sol
+  id: ""
+  name: Codex
   speed: 4
   cost: 2
   quality: {default: 4}
-- provider: codex
-  id: gpt-6-luna
-  name: GPT-6 Luna
-  speed: 5
-  cost: 1
-  quality: {default: 3, explain: 4}
 
 # Antigravity model names depend on the account ("agy models"), so Zeus uses its default.
 # Antigravity lists the models of the signed-in account ("agy models"). These
@@ -83,20 +79,7 @@
   name: Gemini 4 Hydrogen Low
   speed: 5
   cost: 1
-  quality: {default: 3, explain: 4}
-
-- provider: gemini
-  id: pro
-  name: Gemini Pro
-  speed: 4
-  cost: 2
-  quality: {default: 4}
-- provider: gemini
-  id: flash
-  name: Gemini Flash
-  speed: 5
-  cost: 1
-  quality: {default: 3, explain: 4}
+  quality: {default: 3, close: 4}
 
 # OpenCode lists its models ("opencode models"). Every model it lists gets
 # these ratings, unless the catalog rates that model itself. They are rated as
