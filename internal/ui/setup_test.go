@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"zeusai/internal/core"
 )
@@ -35,8 +37,8 @@ func newModel() setupModel {
 	return newSetup([]SetupRow{
 		{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}, Access: core.AccessSubscription, Enabled: true},
 		{ID: "copilot", Name: "Copilot CLI", State: core.ProviderState{Status: core.StatusReady}, Access: core.AccessSubscription, Enabled: true},
-		{ID: "gemini", Name: "Gemini CLI", State: core.ProviderState{Status: core.StatusNotFound}, Website: "geminicli.com"},
-	}, []TaskRow{{Type: core.TaskImplement, Choices: []TaskChoice{sonnet, copilot, haiku}}})
+		{ID: "codex", Name: "Codex CLI", State: core.ProviderState{Status: core.StatusNotFound}, Website: "chatgpt.com/codex"},
+	}, []TaskRow{{Type: core.TaskBuild, Choices: []TaskChoice{sonnet, copilot, haiku}}})
 }
 
 func TestSetupKeysChangeTheSelectedLine(t *testing.T) {
@@ -65,7 +67,7 @@ func TestSetupKeysChangeTheSelectedLine(t *testing.T) {
 		t.Fatal("changing a line must not save")
 	}
 
-	m = press(m, down, enter)
+	m = press(m, down, down, enter)
 	if m.saved || !strings.Contains(m.View(), "Save these settings?") {
 		t.Fatal("enter on Save must ask first")
 	}
@@ -100,7 +102,7 @@ func TestSetupEscAsksOnlyWithChanges(t *testing.T) {
 
 func TestSetupExplainsTheSelectedTask(t *testing.T) {
 	m := press(newModel(), down, down)
-	if !strings.Contains(m.View(), "implement: writes the code, following the plan you approved") {
+	if !strings.Contains(m.View(), "build: writes the test first and then the code, one task at a time") {
 		t.Error("the selected task is not explained")
 	}
 }
@@ -121,10 +123,9 @@ func TestSetupTaskWithEveryAIOff(t *testing.T) {
 
 func TestSetupView(t *testing.T) {
 	m := newModel()
-	m.ready[0].Access = core.AccessPayPerUse
 	view := plain(m.View())
 
-	for _, want := range []string{"Your AIs", "Claude Code", "on", "Who does each step", "implement        Sonnet                         pay per use", "Save", "Search for AIs again", "geminicli.com", "Pay-per-use AIs charge"} {
+	for _, want := range []string{"Your AIs", "Claude Code", "on", "Who does each step", "Save", "Search for AIs again", "chatgpt.com/codex"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -135,19 +136,81 @@ func TestSetupView(t *testing.T) {
 }
 
 func TestSetupWithNoAI(t *testing.T) {
-	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, []TaskRow{{Type: core.TaskImplement}})
-	m = press(m, enter, enter)
+	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, []TaskRow{{Type: core.TaskBuild}})
+	m = press(m, down, enter, enter)
 
 	if !strings.Contains(m.View(), "No AI found yet") || strings.Contains(m.View(), "Who does each task") || !m.saved {
-		t.Error("with no AI ready, only Save is left to choose")
+		t.Error("with no AI ready, only sound and Save are left to choose")
 	}
 }
 
 func TestSetupNamesTheFirstStepLikeTheMainScreen(t *testing.T) {
 	m := newSetup([]SetupRow{{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}, Enabled: true}},
-		[]TaskRow{{Type: core.TaskArchitecture, Choices: []TaskChoice{sonnet}}})
+		[]TaskRow{{Type: core.TaskUnderstand, Choices: []TaskChoice{sonnet}}})
 	view := plain(press(m, down).View())
-	if !strings.Contains(view, "plan or answer   Sonnet") || !strings.Contains(view, "plan or answer: the first step of every request") || strings.Contains(view, "architecture") {
-		t.Errorf("config must call the first step plan or answer:\n%s", view)
+	if !strings.Contains(view, "understand       Sonnet") || !strings.Contains(view, "understand: reads your request and the code") || strings.Contains(view, "architecture") {
+		t.Errorf("config must call the first step understand:\n%s", view)
+	}
+}
+
+type fakeSound struct{ played *[]string }
+
+func (f fakeSound) Click()   { *f.played = append(*f.played, "click") }
+func (f fakeSound) Confirm() { *f.played = append(*f.played, "confirm") }
+
+func playAll(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if msg := reflect.ValueOf(cmd()); msg.Kind() == reflect.Slice {
+		for i := range msg.Len() {
+			playAll(msg.Index(i).Interface().(tea.Cmd))
+		}
+	}
+}
+
+func TestSetupSoundsAndTheirSwitch(t *testing.T) {
+	var played []string
+	m := newSetup([]SetupRow{{Name: "Claude Code", Website: "code.claude.com"}}, nil)
+	m.soundOn, m.sound = true, fakeSound{&played}
+
+	for _, k := range []tea.KeyMsg{down, {Type: tea.KeyUp}, right} {
+		next, cmd := m.Update(k)
+		m = next.(setupModel)
+		playAll(cmd)
+	}
+	if strings.Join(played, " ") != "click click" || m.soundOn {
+		t.Fatalf("played %v, sound on %v; want a click for each move and Right turning sound off silently", played, m.soundOn)
+	}
+	if !strings.Contains(plain(m.View()), "Sound            off") {
+		t.Errorf("the sound line must say off:\n%s", plain(m.View()))
+	}
+	next, cmd := m.Update(enter)
+	m = next.(setupModel)
+	playAll(cmd)
+	if !m.soundOn || played[len(played)-1] != "confirm" {
+		t.Errorf("Enter must turn sound back on and confirm; played %v", played)
+	}
+}
+
+func TestSetupFitsASmallTerminalAndFollowsTheCursor(t *testing.T) {
+	next, _ := newModel().Update(tea.WindowSizeMsg{Width: 50, Height: 9})
+	m := next.(setupModel)
+	for range 6 {
+		view := m.View()
+		if w, h := lipgloss.Width(view), lipgloss.Height(view); w > 50 || h > 9 {
+			t.Fatalf("in a 50x9 window config is %dx%d:\n%s", w, h, plain(view))
+		}
+		if !strings.Contains(plain(view), "> ") {
+			t.Fatalf("the chosen line must stay on screen:\n%s", plain(view))
+		}
+		m = press(m, tea.KeyMsg{Type: tea.KeyDown})
+	}
+}
+
+func TestSetupShowsTheNoteOfAnAI(t *testing.T) {
+	m := newSetup([]SetupRow{{ID: "codex", Name: "Codex CLI", Note: "needs an up to date Windows", State: core.ProviderState{Status: core.StatusReady}}}, nil)
+	if view := plain(m.View()); !strings.Contains(view, "needs an up to date Windows") {
+		t.Errorf("the note is missing:\n%s", view)
 	}
 }

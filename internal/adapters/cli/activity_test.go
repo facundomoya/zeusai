@@ -18,14 +18,16 @@ func TestActivity(t *testing.T) {
 		input map[string]any
 		want  string
 	}{
-		{"Read", map[string]any{"file_path": `C:\shop\index.html`}, "Reading index.html"},
-		{"read", map[string]any{"filePath": `C:\shop\app.js`}, "Reading app.js"},
-		{"view", map[string]any{"path": `C:\shop\style.css`}, "Reading style.css"},
-		{"Edit", map[string]any{"file_path": `C:\shop\index.html`}, "Editing index.html"},
+		{"Read", map[string]any{"file_path": `C:/shop/index.html`}, "Reading index.html"},
+		{"read", map[string]any{"filePath": `C:/shop/app.js`}, "Reading app.js"},
+		{"view", map[string]any{"path": `C:/shop/style.css`}, "Reading style.css"},
+		{"Edit", map[string]any{"file_path": `C:/shop/index.html`}, "Editing index.html"},
 		{"PowerShell", map[string]any{"command": "python  --version"}, "Running python --version"},
 		{"bash", map[string]any{"command": strings.Repeat("x", 70)}, "Running " + strings.Repeat("x", 60) + "..."},
 		{"Grep", map[string]any{"pattern": "TODO"}, "Searching TODO"},
 		{"glob", nil, "Searching"},
+		{"edit_file", map[string]any{"Path": `C:/shop/nota.txt`}, "Editing nota.txt"},
+		{"run_command", map[string]any{"CommandLine": "python --version"}, "Running python --version"},
 		{"WebFetch", nil, "Using WebFetch"},
 	}
 	for _, tt := range tests {

@@ -31,8 +31,8 @@ func TestOpenTwiceKeepsSchemaVersion(t *testing.T) {
 		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			t.Fatalf("read version: %v", err)
 		}
-		if version != 3 {
-			t.Errorf("open #%d: schema version = %d, want 3", i+1, version)
+		if version != 4 {
+			t.Errorf("open #%d: schema version = %d, want 4", i+1, version)
 		}
 		s.Close()
 	}
@@ -231,5 +231,24 @@ func TestTotalsAndWindows(t *testing.T) {
 	}
 	if len(windows) != 1 || windows[0].Provider != "claude" || windows[0].Used != 0.66 || !windows[0].ResetAt.Equal(resetAt) {
 		t.Errorf("windows = %+v, want only the latest", windows)
+	}
+}
+
+func TestCommitChoiceIsSavedPerProject(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	shop, _ := s.ProjectID(ctx, `C:\shop`)
+	blog, _ := s.ProjectID(ctx, `C:\blog`)
+	if known, _, err := s.Commits(ctx, shop); err != nil || known {
+		t.Fatalf("a new project has no choice yet, got known %v err %v", known, err)
+	}
+	if err := s.SetCommits(ctx, shop, true); err != nil {
+		t.Fatal(err)
+	}
+	if known, on, _ := s.Commits(ctx, shop); !known || !on {
+		t.Error("shop must say yes")
+	}
+	if known, _, _ := s.Commits(ctx, blog); known {
+		t.Error("blog must still have no choice")
 	}
 }

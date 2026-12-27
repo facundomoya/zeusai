@@ -42,9 +42,10 @@ func WithListed(models []Model, provider string, ids []string) []Model {
 	var template Model
 	var out []Model
 	for _, m := range models {
-		if m.Provider == provider && m.ID == "" {
+		switch {
+		case m.Provider == provider && m.ID == "":
 			template = m
-		} else {
+		case m.Provider != provider || slices.Contains(ids, m.ID):
 			out = append(out, m)
 		}
 	}

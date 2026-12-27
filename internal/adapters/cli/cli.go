@@ -18,7 +18,7 @@ import (
 
 func Run(ctx context.Context, name string, args ...string) (string, error) {
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 
@@ -33,24 +33,25 @@ func Run(ctx context.Context, name string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-func Stream(ctx context.Context, out io.Writer, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Stdout = out
-	cmd.Stderr = out
+func Output(ctx context.Context, env []string, name string, args ...string) (string, error) {
+	var out, stderr bytes.Buffer
+	cmd := command(ctx, name, args...)
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrNotFound) {
-		return fmt.Errorf("%s: %w", name, core.ErrNotFound)
+	if err := cmd.Run(); err != nil {
+		if text := strings.TrimSpace(stderr.String() + out.String()); text != "" {
+			return "", errors.New(text)
+		}
+		return "", fmt.Errorf("%s: %w", name, err)
 	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
-	}
-	return nil
+	return out.String(), nil
 }
 
 func JSONLines(ctx context.Context, out io.Writer, input string, env []string, handle func(event []byte), name string, args ...string) error {
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	cmd.Stderr = &stderr
 	if env != nil {
 		cmd.Env = append(os.Environ(), env...)

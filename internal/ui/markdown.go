@@ -40,9 +40,18 @@ func pretty(text string, width int) string {
 			inCode, lang = true, strings.TrimPrefix(trimmed, "```")
 		case inCode:
 			code = append(code, line)
-		case trimmed == engine.PlanMarker:
+		case trimmed == engine.SpecMarker || trimmed == engine.ShortMarker || trimmed == engine.QuestionsMarker:
+		case strings.HasPrefix(trimmed, engine.QuestionPrefix) || strings.HasPrefix(trimmed, engine.OptionPrefix):
 		case strings.HasPrefix(trimmed, engine.TaskPrefix):
 			out = append(out, " • "+strings.TrimSpace(strings.TrimPrefix(trimmed, engine.TaskPrefix)))
+		case strings.HasPrefix(trimmed, engine.CheckPrefix):
+			out = append(out, " ◇ "+strings.TrimSpace(strings.TrimPrefix(trimmed, engine.CheckPrefix)))
+		case strings.HasPrefix(trimmed, engine.PassPrefix):
+			out = append(out, green.Render(" ✓ ")+strings.TrimSpace(strings.TrimPrefix(trimmed, engine.PassPrefix)))
+		case strings.HasPrefix(trimmed, engine.ErrorPrefix):
+			out = append(out, Error(trimmed))
+		case strings.HasPrefix(trimmed, engine.FailPrefix):
+			out = append(out, red.Render(" ✗ ")+strings.TrimSpace(strings.TrimPrefix(trimmed, engine.FailPrefix)))
 		case strings.HasPrefix(trimmed, "#"):
 			out = append(out, boldStyle.Render(strings.TrimSpace(strings.TrimLeft(trimmed, "#"))))
 		default:

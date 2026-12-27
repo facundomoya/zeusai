@@ -18,7 +18,6 @@ type Access string
 
 const (
 	AccessSubscription Access = "subscription"
-	AccessPayPerUse    Access = "pay_per_use"
 	AccessFree         Access = "free"
 	AccessUnknown      Access = "unknown"
 )

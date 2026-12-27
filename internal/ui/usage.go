@@ -38,11 +38,7 @@ func totalLine(label string, totals []core.UsageTotal, provider string) string {
 		return ""
 	}
 	t := totals[i]
-	tasks := fmt.Sprintf("%d tasks", t.Tasks)
-	if t.Tasks == 1 {
-		tasks = "1 task"
-	}
-	parts := append([]string{tasks}, amounts(t.InputTokens, t.OutputTokens, t.PremiumRequests)...)
+	parts := append([]string{plural(t.Tasks, "task")}, amounts(t.InputTokens, t.OutputTokens, t.PremiumRequests)...)
 	return fmt.Sprintf("   %-14s %s\n", label, muted.Render(strings.Join(parts, " · ")))
 }
 

@@ -15,8 +15,9 @@ import (
 )
 
 var (
-	_ ports.Provider = Provider{}
-	_ ports.Runner   = Provider{}
+	_ ports.Provider   = Provider{}
+	_ ports.Runner     = Provider{}
+	_ ports.FileReader = Provider{}
 )
 
 type Provider struct{}
@@ -37,15 +38,18 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 	return version, cli.SignedIn(ctx, "claude", "auth", "status")
 }
 
-func (Provider) Run(ctx context.Context, prompt, model string, commands bool, out io.Writer) (core.Usage, error) {
+func (Provider) Reads(core.FileKind) bool { return true }
+
+func (Provider) Run(ctx context.Context, prompt, model string, opts core.RunOptions, out io.Writer) (core.Usage, error) {
 	args := []string{"-p", "--permission-mode", "acceptEdits",
 		"--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	if commands {
+	if opts.Commands {
 		args = append(args, "--allowedTools", "Bash")
 	}
+	args = append(args, cli.AddDirs(opts.Files)...)
 	r := reader{out: out}
 	err := cli.JSONLines(ctx, out, prompt, nil, r.read, "claude", args...)
 	return r.usage, r.Err("claude", err)

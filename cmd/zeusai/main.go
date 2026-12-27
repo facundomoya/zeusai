@@ -13,12 +13,17 @@ import (
 
 	"zeusai/internal/adapters/antigravity"
 	"zeusai/internal/adapters/claude"
+	"zeusai/internal/adapters/clipboard"
 	"zeusai/internal/adapters/codex"
 	"zeusai/internal/adapters/copilot"
-	"zeusai/internal/adapters/gemini"
+	"zeusai/internal/adapters/filepicker"
+	"zeusai/internal/adapters/git"
+	"zeusai/internal/adapters/github"
 	"zeusai/internal/adapters/opencode"
+	"zeusai/internal/adapters/sound"
 	"zeusai/internal/adapters/storage/config"
 	"zeusai/internal/adapters/storage/sqlite"
+	"zeusai/internal/catalog"
 	"zeusai/internal/core"
 	"zeusai/internal/detector"
 	"zeusai/internal/engine"
@@ -27,10 +32,13 @@ import (
 	"zeusai/internal/ui"
 )
 
-const version = "0.1.0-dev"
+var (
+	version     = "0.1.0-dev"
+	releasesURL = "https://github.com/facundomoya/zeusai"
+)
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
@@ -45,6 +53,23 @@ func run() error {
 	}
 	if flag.NArg() > 0 {
 		return fmt.Errorf("zeusai takes no commands: type zeusai and choose init or config")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if isTerminal() {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("find the program: %w", err)
+		}
+		updated, err := update(ctx, github.Releases{URL: releasesURL, Exe: exe})
+		if err != nil {
+			return err
+		}
+		if updated {
+			return restart(exe)
+		}
 	}
 
 	dir, err := dataDir()
@@ -67,12 +92,8 @@ func run() error {
 	providers.Register(claude.Provider{})
 	providers.Register(copilot.Provider{})
 	providers.Register(antigravity.Provider{})
-	providers.Register(gemini.Provider{})
 	providers.Register(codex.Provider{})
 	providers.Register(opencode.Provider{})
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 
 	detect := detector.New(providers.All(), store)
 	if !isTerminal() {
@@ -81,16 +102,16 @@ func run() error {
 	for {
 
 		scan := scanInBackground(ctx, detect)
-		choice, err := ui.RunStart(configured(cfg))
+		choice, err := ui.RunStart(configured(cfg), player(cfg))
 		if err != nil || choice == ui.StartQuit {
 			return err
 		}
-		results, err := scan()
+		results, models, err := load(scan, providers.All())
 		if err != nil {
 			return err
 		}
 		if choice == ui.StartInit {
-			quit, err := runMain(ctx, cfg, providers.All(), results, store)
+			quit, err := runMain(ctx, cfg, providers.All(), results, models, store)
 			if err != nil || quit {
 				return err
 			}
@@ -98,11 +119,10 @@ func run() error {
 		}
 		for {
 			var searchAgain bool
-			if cfg, searchAgain, err = runSetup(ctx, cfg, providers.All(), results, configs, store); err != nil || !searchAgain {
+			if cfg, searchAgain, err = runSetup(ctx, cfg, providers.All(), results, models, configs, store); err != nil || !searchAgain {
 				break
 			}
-			fmt.Println(" Searching for AIs...")
-			if results, err = detect.Scan(ctx); err != nil {
+			if results, models, err = load(func() ([]detector.Result, error) { return detect.Scan(ctx) }, providers.All()); err != nil {
 				break
 			}
 		}
@@ -110,6 +130,20 @@ func run() error {
 			return err
 		}
 	}
+}
+
+func load(scan func() ([]detector.Result, error), providers []ports.Provider) ([]detector.Result, []catalog.Model, error) {
+	var results []detector.Result
+	var models []catalog.Model
+	err := ui.Wait("Getting your AIs ready", func() error {
+		var err error
+		if results, err = scan(); err != nil {
+			return err
+		}
+		models, err = allModels(providers, results)
+		return err
+	})
+	return results, models, err
 }
 
 func scanInBackground(ctx context.Context, d *detector.Detector) func() ([]detector.Result, error) {
@@ -128,6 +162,13 @@ func scanInBackground(ctx context.Context, d *detector.Detector) func() ([]detec
 
 func isTerminal() bool {
 	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+}
+
+func player(cfg core.Config) ports.SoundPlayer {
+	if cfg.SoundOff {
+		return nil
+	}
+	return sound.Player{}
 }
 
 func configured(cfg core.Config) bool {
@@ -161,19 +202,15 @@ func providerRows(cfg core.Config, providers []ports.Provider, results []detecto
 	return rows
 }
 
-func runMain(ctx context.Context, cfg core.Config, providers []ports.Provider, results []detector.Result, store *sqlite.Store) (bool, error) {
-	models, err := allModels(providers, results)
-	if err != nil {
-		return true, err
-	}
+func runMain(ctx context.Context, cfg core.Config, providers []ports.Provider, results []detector.Result, models []catalog.Model, store *sqlite.Store) (bool, error) {
 	workDir, err := os.Getwd()
 	if err != nil {
 		return true, fmt.Errorf("find current folder: %w", err)
 	}
-	info := ui.AppInfo{Version: version, Folder: workDir, Providers: providerRows(cfg, providers, results)}
+	info := ui.AppInfo{Version: version, Folder: workDir, Providers: providerRows(cfg, providers, results), Clipboard: clipboard.Clipboard{}, Files: filepicker.Picker{}}
 	on := func(id string) bool { return cfg.Providers[id].Enabled }
 	if list := candidates(providers, results, models, on); len(list) > 0 {
-		info.Tasks = engine.New(store, store, workDir, list, cfg.Tasks)
+		info.Tasks = engine.New(store, store, git.Git{}, workDir, list, cfg.Tasks)
 	}
 	return ui.RunApp(ctx, info)
 }

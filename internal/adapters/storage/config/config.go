@@ -19,6 +19,13 @@ type Store struct {
 	path string
 }
 
+var renamedSteps = map[core.TaskType]core.TaskType{
+	"architecture": core.TaskUnderstand,
+	"implement":    core.TaskBuild,
+	"tests":        core.TaskVerify,
+	"explain":      core.TaskClose,
+}
+
 func New(path string) *Store {
 	return &Store{path: path}
 }
@@ -34,6 +41,14 @@ func (s *Store) Load() (core.Config, error) {
 	}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse config: %w", err)
+	}
+	for old, step := range renamedSteps {
+		if a, ok := cfg.Tasks[old]; ok {
+			delete(cfg.Tasks, old)
+			if _, set := cfg.Tasks[step]; !set {
+				cfg.Tasks[step] = a
+			}
+		}
 	}
 	return cfg, nil
 }
