@@ -88,7 +88,7 @@ func (l *activityLog) Activity(text string) { l.seen = append(l.seen, text) }
 func TestReaderReportsActivity(t *testing.T) {
 	var out activityLog
 	r := reader{out: &out}
-	for _, l := range []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"C:\\job\\saludo.py"}},{"type":"tool_use","name":"PowerShell","input":{"command":"python --version"}}]}}`} {
+	for _, l := range []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"C:/job/saludo.py"}},{"type":"tool_use","name":"PowerShell","input":{"command":"python --version"}}]}}`} {
 		r.read([]byte(l))
 	}
 	if strings.Join(out.seen, ", ") != "Reading saludo.py, Running python --version" || out.Len() != 0 {

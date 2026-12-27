@@ -129,8 +129,8 @@ func (f fakeTasks) Job(request string) (*engine.Job, error) {
 }
 
 func (f fakeTasks) Move(dir string) (string, error) {
-	if dir == `C:\missing` {
-		return "", errors.New("could not open the folder C:\\missing")
+	if dir == `C:/missing` {
+		return "", errors.New("could not open the folder C:/missing")
 	}
 	return dir, nil
 }
@@ -145,7 +145,7 @@ func (f fakeTasks) Usage(context.Context) (engine.Report, error) {
 
 func testApp(tasks Tasks) *app {
 	a := newApp(context.Background(), AppInfo{
-		Version: "0.1.0-dev", Folder: `C:\projects\shop`, Tasks: tasks,
+		Version: "0.1.0-dev", Folder: `C:/projects/shop`, Tasks: tasks,
 		Providers: []ProviderRow{
 			{ID: "claude", Name: "Claude Code", State: core.ProviderState{Status: core.StatusReady}},
 			{Name: "Codex CLI", Website: "chatgpt.com/codex", State: core.ProviderState{Status: core.StatusNotFound}},
@@ -183,7 +183,7 @@ func TestQuestionIsAnsweredInOneStep(t *testing.T) {
 		t.Errorf("ran %v; a question must be answered by the understand step alone", ran)
 	}
 	view := plain(a.View())
-	for _, want := range []string{`project shop  C:\projects\shop`, "Claude Code", "Type what you want done in shop", "▌ You", "▌ explain the project", "▌ Zeus", "▌ Claude Code · Claude Opus · understand", "▌ answer to explain the project (understand)"} {
+	for _, want := range []string{`project shop  C:/projects/shop`, "Claude Code", "Type what you want done in shop", "▌ You", "▌ explain the project", "▌ Zeus", "▌ Claude Code · Claude Opus · understand", "▌ answer to explain the project (understand)"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view is missing %q", want)
 		}
@@ -465,15 +465,15 @@ func TestStepWithoutAIUsesTheStepName(t *testing.T) {
 func TestMoveChangesTheProject(t *testing.T) {
 	var ran []core.TaskType
 	a := testApp(fakeTasks{ran: &ran})
-	submit(a, `/move "C:\Users\facu\my site"`)
+	submit(a, `/move "C:/Users/facu/my site"`)
 
 	view := plain(a.View())
-	if a.info.Folder != `C:\Users\facu\my site` || !strings.Contains(view, "Now working in my site") || !strings.Contains(view, "project my site") || len(ran) != 0 {
+	if a.info.Folder != `C:/Users/facu/my site` || !strings.Contains(view, "Now working in my site") || !strings.Contains(view, "project my site") || len(ran) != 0 {
 		t.Errorf("folder %q; the header and the log must show the new project:\n%s", a.info.Folder, view)
 	}
 
-	submit(a, `/move C:\missing`)
-	if a.info.Folder != `C:\Users\facu\my site` || !strings.Contains(plain(a.View()), "could not open the folder") {
+	submit(a, `/move C:/missing`)
+	if a.info.Folder != `C:/Users/facu/my site` || !strings.Contains(plain(a.View()), "could not open the folder") {
 		t.Error("a missing folder must keep the project and say why")
 	}
 }
@@ -483,9 +483,9 @@ func TestMoveWaitsForTheRequest(t *testing.T) {
 	a := testApp(fakeTasks{ran: &ran, plan: true})
 	submit(a, "make a page")
 	finish(a)
-	submit(a, `/move C:\other`)
+	submit(a, `/move C:/other`)
 
-	if a.info.Folder == `C:\other` || !strings.Contains(plain(a.View()), "Finish or cancel the request first") {
+	if a.info.Folder == `C:/other` || !strings.Contains(plain(a.View()), "Finish or cancel the request first") {
 		t.Error("moving must wait until the plan is built or cancelled")
 	}
 }
@@ -730,7 +730,7 @@ func TestPlusAddsFilesAsChipsThatCanBeRemoved(t *testing.T) {
 	var ran []core.TaskType
 	var requests []string
 	a := testApp(jobRequests{fakeTasks{ran: &ran}, &requests})
-	a.info.Files = fakePicker{files: []string{`C:\pics\design.png`, `C:\my docs\a very long report name.pdf`, `C:\notes\todo.txt`}}
+	a.info.Files = fakePicker{files: []string{`C:/pics/design.png`, `C:/my docs/a very long report name.pdf`, `C:/notes/todo.txt`}}
 	lines := strings.Split(plain(a.View()), "\n")
 	row := a.output.Height + 1
 	if top := lines[0]; strings.Index(top, "╭") != strings.Index(lines[row-1], "╭") || len([]rune(strings.TrimRight(top, " "))) != len([]rune(strings.TrimRight(lines[row-1], " "))) {
@@ -765,13 +765,13 @@ func TestPlusAddsFilesAsChipsThatCanBeRemoved(t *testing.T) {
 	}
 	cross := strings.Index(lines[chips], "✕")
 	clickAt(a, len([]rune(lines[chips][:cross])), chips)
-	if len(a.files) != 2 || a.files[0] != `C:\my docs\a very long report name.pdf` {
+	if len(a.files) != 2 || a.files[0] != `C:/my docs/a very long report name.pdf` {
 		t.Fatalf("clicking the cross must remove that file, left %q", a.files)
 	}
 
 	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("build this")})
 	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if len(requests) != 1 || requests[0] != `build this @"C:\my docs\a very long report name.pdf" @"C:\notes\todo.txt"` {
+	if len(requests) != 1 || requests[0] != `build this @"C:/my docs/a very long report name.pdf" @"C:/notes/todo.txt"` {
 		t.Errorf("the request must carry the files, got %q", requests)
 	}
 	if len(a.files) != 0 || !strings.Contains(plain(a.View()), "Files: a very long report name.pdf, todo.txt") {
@@ -784,7 +784,7 @@ func TestManyFilesStayWithinThreeRows(t *testing.T) {
 	a := testApp(fakeTasks{ran: &ran})
 	var files []string
 	for i := range 40 {
-		files = append(files, fmt.Sprintf(`C:\pics\photo%02d.png`, i))
+		files = append(files, fmt.Sprintf(`C:/pics/photo%02d.png`, i))
 	}
 	a.Update(pickedMsg{files: files})
 	view := plain(a.View())
@@ -800,9 +800,9 @@ func TestManyFilesStayWithinThreeRows(t *testing.T) {
 
 func TestShortNameKeepsTheExtension(t *testing.T) {
 	for path, want := range map[string]string{
-		`C:\a\short.txt`:                    "short.txt",
-		`C:\a\adasdasdasdasdasdasdas.txt`:   "adasdasdasd….txt",
-		`C:\a\archive.backup-of-everything`: "archive.backup-…",
+		`C:/a/short.txt`:                    "short.txt",
+		`C:/a/adasdasdasdasdasdasdas.txt`:   "adasdasdasd….txt",
+		`C:/a/archive.backup-of-everything`: "archive.backup-…",
 	} {
 		if got := shortName(path, 16); got != want || len([]rune(got)) > 16 {
 			t.Errorf("shortName(%q) = %q, want %q", path, got, want)
@@ -815,7 +815,7 @@ func TestChipsLineUpWithTheBoxOnEveryRow(t *testing.T) {
 	a := testApp(fakeTasks{ran: &ran})
 	for _, width := range []int{100, 87, 60, 30} {
 		a.Update(tea.WindowSizeMsg{Width: width, Height: 40})
-		a.Update(pickedMsg{files: []string{`C:\a\one.txt`, `C:\a\two.png`, `C:\a\three.pdf`, `C:\a\four.md`, `C:\a\five.go`, `C:\a\six.txt`}})
+		a.Update(pickedMsg{files: []string{`C:/a/one.txt`, `C:/a/two.png`, `C:/a/three.pdf`, `C:/a/four.md`, `C:/a/five.go`, `C:/a/six.txt`}})
 		lines := strings.Split(a.composer(), "\n")
 		box := []rune(plain(lines[a.chipRows()]))
 		left, right := slices.Index(box, '╭'), slices.Index(box, '╮')

@@ -18,11 +18,11 @@ var helpSections = []struct {
 		{"/memory", "what Zeus remembers about this project"},
 		{"/remember <note>", "a note every AI gets with its tasks in this project"},
 		{"/forget", "clears this project's memory, type it twice to confirm"},
-		{"/move <folder>", "work in another folder, like /move C:\\projects\\shop"},
+		{"/move <folder>", "work in another folder, like /move ../shop"},
 		{"/undo", "puts back the files the last request changed, only in a git repository"},
 		{"/copy", "copies the last answer, ready to paste with Ctrl+V"},
 		{"/clear", "cleans the answers from the screen"},
-		{"@file", "attaches a file, like @C:\\photos\\design.png build this screen"},
+		{"@file", "attaches a file, like @photos/design.png build this screen"},
 	}},
 	{"Keys", "", [][2]string{
 		{"Enter", "runs your request, or builds the spec when it waits for your OK"},

@@ -426,7 +426,10 @@ func TestSilentAIIsFollowedByTheNext(t *testing.T) {
 
 func TestMoveChangesTheProject(t *testing.T) {
 	t.Chdir(t.TempDir())
-	target := t.TempDir()
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	memory := &fakeMemory{}
 	e := newEngine(memory, &fakeStates{})
 
@@ -482,7 +485,7 @@ func TestOnlyUnderstandReadsFilesWithAnAIThatCanReadThem(t *testing.T) {
 	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(blind, "m", 5), router.Candidate{Provider: seeing, Runner: seeing, Model: catalog.Model{ID: "m", Name: "m", Speed: 3, Cost: 3, Quality: map[core.TaskType]int{"default": 1}}})
 	e.git = &fakeGit{none: true}
 	job := NewJob("build this screen")
-	job.Files = []string{`C:\pics\design.png`, `C:\pics\notes.txt`}
+	job.Files = []string{`C:/pics/design.png`, `C:/pics/notes.txt`}
 
 	if _, err := e.Run(context.Background(), job, core.TaskUnderstand, io.Discard); err != nil {
 		t.Fatal(err)
@@ -493,7 +496,7 @@ func TestOnlyUnderstandReadsFilesWithAnAIThatCanReadThem(t *testing.T) {
 	if got := strings.Join(ran, ", "); got != "seeing/m, file design.png, file notes.txt, blind/m" {
 		t.Errorf("ran %s, want understand done by the AI that reads images, and no files after it", got)
 	}
-	if !strings.Contains(prompts[0], `C:\pics\design.png`) || strings.Contains(prompts[1], "design.png") {
+	if !strings.Contains(prompts[0], `C:/pics/design.png`) || strings.Contains(prompts[1], "design.png") {
 		t.Error("only the understand prompt must list the files")
 	}
 }
@@ -502,7 +505,7 @@ func TestUnderstandFailsWhenNoAICanReadTheFiles(t *testing.T) {
 	var ran []string
 	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(fakeAI{id: "blind", answer: "x", ran: &ran}, "m", 5))
 	job := NewJob("summarize it")
-	job.Files = []string{`C:\docs\report.pdf`}
+	job.Files = []string{`C:/docs/report.pdf`}
 	_, err := e.Run(context.Background(), job, core.TaskUnderstand, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "none of your AIs can read") || len(ran) != 0 {
 		t.Errorf("got %v, ran %v", err, ran)

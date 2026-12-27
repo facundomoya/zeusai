@@ -18,8 +18,8 @@ func TestReader(t *testing.T) {
 	for _, l := range []string{
 		`{"event":"init","init":{"model":"gemini-4-hydrogen-low"}}`,
 		`{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","usage":{"input_tokens":10012}}}`,
-		`{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"Path":"C:\\job\\saludo.py"}}}}`,
-		`{"event":"step_update","step_update":{"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"Path":"C:\\job\\saludo.py"}}}}`,
+		`{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"Path":"C:/job/saludo.py"}}}}`,
+		`{"event":"step_update","step_update":{"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"Path":"C:/job/saludo.py"}}}}`,
 		`{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"python --version"}}}}`,
 		`{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"It returns "}}`,
 		`{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"Hola.\n"}}`,
