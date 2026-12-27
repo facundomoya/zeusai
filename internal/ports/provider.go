@@ -45,6 +45,11 @@ type FilePicker interface {
 	Pick() ([]string, error)
 }
 
+type Updater interface {
+	Latest(ctx context.Context) (version string, err error)
+	Install(ctx context.Context, version string) error
+}
+
 type SoundPlayer interface {
 	Click()
 	Confirm()

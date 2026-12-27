@@ -32,6 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/facundomoya/zeusai/master/install.s
 
 The builds are not signed yet, so Windows SmartScreen may warn the first time you run Zeus.
 
+When a new version is out, Zeus shows a box as you open it. Press Enter to update; Zeus installs it and opens again.
+
 ## Use
 
 Open a terminal in your project folder and run `zeusai`.
@@ -69,7 +71,7 @@ Drag with the mouse to select text in the conversation; it is copied when you le
 
 ## Your data
 
-Zeus keeps its config and memory on your computer, in your user config folder under `zeusai` (`%APPDATA%\zeusai` on Windows). Nothing is sent anywhere except to the AI tools you turned on.
+Zeus keeps its config and memory on your computer, in your user config folder under `zeusai` (`%APPDATA%\zeusai` on Windows). Nothing is sent anywhere except to the AI tools you turned on. When it opens, Zeus asks GitHub for the number of the latest version.
 
 ## Build from source
 

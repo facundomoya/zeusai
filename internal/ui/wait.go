@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -22,14 +23,15 @@ func loadingBar(frame int) string {
 type workDoneMsg struct{ err error }
 
 type waitModel struct {
+	label         string
 	work          func() error
 	frame         int
 	err           error
 	width, height int
 }
 
-func Wait(work func() error) error {
-	final, err := tea.NewProgram(waitModel{work: work}, tea.WithAltScreen()).Run()
+func Wait(label string, work func() error) error {
+	final, err := tea.NewProgram(waitModel{label: label, work: work}, tea.WithAltScreen()).Run()
 	if err != nil {
 		return fmt.Errorf("loading screen: %w", err)
 	}
@@ -47,6 +49,11 @@ func (m waitModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.frame++
 		return m, tick()
+	case tea.KeyMsg:
+		if msg.Type == tea.KeyCtrlC {
+			m.err = context.Canceled
+			return m, tea.Quit
+		}
 	case workDoneMsg:
 		m.err = msg.err
 		return m, tea.Quit
@@ -60,5 +67,5 @@ func (m waitModel) View() string {
 		"",
 		accent.Render("ZEUS "+loadingBar(m.frame)),
 		"",
-		muted.Render("Getting your AIs ready")))
+		muted.Render(m.label)))
 }

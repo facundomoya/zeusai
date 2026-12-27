@@ -26,7 +26,7 @@ func TestLoadingBar(t *testing.T) {
 }
 
 func TestWaitShowsZeusUntilTheWorkIsDone(t *testing.T) {
-	var m tea.Model = waitModel{}
+	var m tea.Model = waitModel{label: "Getting your AIs ready"}
 	if view := plain(m.View()); !strings.Contains(view, "ZEUS ▰▰▰▱▱▱▱") || !strings.Contains(view, "Getting your AIs ready") {
 		t.Errorf("the loading screen is missing the Zeus bar:\n%s", view)
 	}

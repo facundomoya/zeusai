@@ -18,6 +18,7 @@ import (
 	"zeusai/internal/adapters/copilot"
 	"zeusai/internal/adapters/filepicker"
 	"zeusai/internal/adapters/git"
+	"zeusai/internal/adapters/github"
 	"zeusai/internal/adapters/opencode"
 	"zeusai/internal/adapters/sound"
 	"zeusai/internal/adapters/storage/config"
@@ -31,10 +32,13 @@ import (
 	"zeusai/internal/ui"
 )
 
-var version = "0.1.0-dev"
+var (
+	version     = "0.1.0-dev"
+	releasesURL = "https://github.com/facundomoya/zeusai"
+)
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
@@ -49,6 +53,23 @@ func run() error {
 	}
 	if flag.NArg() > 0 {
 		return fmt.Errorf("zeusai takes no commands: type zeusai and choose init or config")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if isTerminal() {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("find the program: %w", err)
+		}
+		updated, err := update(ctx, github.Releases{URL: releasesURL, Exe: exe})
+		if err != nil {
+			return err
+		}
+		if updated {
+			return restart(exe)
+		}
 	}
 
 	dir, err := dataDir()
@@ -73,9 +94,6 @@ func run() error {
 	providers.Register(antigravity.Provider{})
 	providers.Register(codex.Provider{})
 	providers.Register(opencode.Provider{})
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 
 	detect := detector.New(providers.All(), store)
 	if !isTerminal() {
@@ -117,7 +135,7 @@ func run() error {
 func load(scan func() ([]detector.Result, error), providers []ports.Provider) ([]detector.Result, []catalog.Model, error) {
 	var results []detector.Result
 	var models []catalog.Model
-	err := ui.Wait(func() error {
+	err := ui.Wait("Getting your AIs ready", func() error {
 		var err error
 		if results, err = scan(); err != nil {
 			return err
