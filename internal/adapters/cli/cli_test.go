@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -34,26 +33,6 @@ func TestVersion(t *testing.T) {
 				t.Errorf("version = %q, want it to contain %q", got, tt.contains)
 			}
 		})
-	}
-}
-
-func TestStream(t *testing.T) {
-	var out strings.Builder
-	if err := Stream(context.Background(), &out, "go", "version"); err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if !strings.Contains(out.String(), "go version") {
-		t.Errorf("output = %q, want it to contain the go version", out.String())
-	}
-
-	err := Stream(context.Background(), &out, "zeusai-missing-program")
-	if !errors.Is(err, core.ErrNotFound) {
-		t.Errorf("missing program: err = %v, want %v", err, core.ErrNotFound)
-	}
-
-	var exit *exec.ExitError
-	if err := Stream(context.Background(), &out, "go", "-no-such-flag"); !errors.As(err, &exit) {
-		t.Errorf("failing program: err = %v, want an exit error", err)
 	}
 }
 

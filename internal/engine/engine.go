@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -24,21 +26,41 @@ const (
 	maxListed        = 20
 )
 
-var errNoAnswer = errors.New("it finished without saying anything")
+var (
+	errNoAnswer  = errors.New("it finished without saying anything")
+	errNoChanges = errors.New("it did not change any files, read its answer above in case the change was already there")
+	errNoChecks  = errors.New("it did not say if the checks pass")
+)
 
 type Engine struct {
 	memory     ports.MemoryStore
 	states     ports.UsageStore
+	git        ports.VersionControl
 	dir        string
 	candidates []router.Candidate
 	tasks      map[core.TaskType]core.Assignment
 
+	last *changes
+
 	mu      sync.Mutex
 	limited map[string]time.Time
+	builder core.Assignment
 }
 
-func New(memory ports.MemoryStore, states ports.UsageStore, dir string, candidates []router.Candidate, tasks map[core.TaskType]core.Assignment) *Engine {
-	return &Engine{memory: memory, states: states, dir: dir, candidates: candidates, tasks: tasks, limited: map[string]time.Time{}}
+func New(memory ports.MemoryStore, states ports.UsageStore, git ports.VersionControl, dir string, candidates []router.Candidate, tasks map[core.TaskType]core.Assignment) *Engine {
+	return &Engine{memory: memory, states: states, git: git, dir: dir, candidates: candidates, tasks: tasks, limited: map[string]time.Time{}}
+}
+
+func (e *Engine) Move(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chdir(dir); err != nil {
+		return "", fmt.Errorf("could not open the folder %s", dir)
+	}
+	e.dir, e.last = dir, nil
+	return dir, nil
 }
 
 func (e *Engine) options(task core.TaskType) []router.Option {
@@ -49,7 +71,19 @@ func (e *Engine) options(task core.TaskType) []router.Option {
 		first := options[chosen]
 		options = slices.Insert(slices.Delete(options, chosen, chosen+1), 0, first)
 	}
+	if task == core.TaskVerify {
+		if i := slices.IndexFunc(options, e.built); i >= 0 {
+			builder := options[i]
+			options = append(slices.Delete(options, i, i+1), builder)
+		}
+	}
 	return options
+}
+
+func (e *Engine) built(o router.Option) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return o.Matches(e.builder)
 }
 
 func (e *Engine) Choice(task core.TaskType) (router.Option, bool) {
@@ -66,15 +100,24 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		return core.Usage{}, err
 	}
 	prompt := job.prompt(task)
-	if task == core.TaskArchitecture {
+	if task == core.TaskUnderstand {
 		if prompt, err = e.recall(ctx, projectID, job.Request, prompt); err != nil {
 			return core.Usage{}, err
 		}
 	}
 
+	var files []string
+	if task == core.TaskUnderstand {
+		files = job.Files
+	}
+	changing := task == core.TaskBuild || task == core.TaskVerify
+	if changing {
+		e.track(ctx, job, out)
+		defer e.tracked(ctx, job)
+	}
 	var usage core.Usage
 	var failed *router.Option
-	tried := 0
+	tried, unreadable := 0, false
 	for _, o := range e.options(task) {
 		if tried == maxAttempts {
 			break
@@ -82,36 +125,65 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		if e.isLimited(o.Provider.ID()) {
 			continue
 		}
+		if !reads(o.Runner, files) {
+			unreadable = true
+			continue
+		}
 		if failed != nil {
-			fmt.Fprintf(out, "\n%s could not answer: %v\nTrying %s, model %s.\n\n", failed.Provider.Name(), err, o.Provider.Name(), o.Model.Name)
+			fmt.Fprintf(out, "\n%s could not do this step: %v\nTrying %s, model %s.\n\n", failed.Provider.Name(), err, o.Provider.Name(), o.Model.Name)
+		}
+		if task == core.TaskVerify && e.built(o) {
+			fmt.Fprint(out, "The AI that built this is also checking it, because no other one is available. Turn on another AI or model in config for a second opinion.\n\n")
 		}
 		tried++
 		answer := &recorder{w: out}
 		var eventID int64
-		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, o, answer)
+		usage, eventID, err = e.attempt(ctx, projectID, job, task, prompt, core.RunOptions{Edits: changing, Commands: task == core.TaskVerify, Files: files}, o, answer)
 		if err == nil {
+			message := ""
+			if changing {
+				message = job.commitMessage(task)
+			}
+			if task == core.TaskBuild {
+				e.mu.Lock()
+				e.builder = core.Assignment{Provider: o.Provider.ID(), Model: o.Model.ID}
+				e.mu.Unlock()
+			}
 			job.finish(task, answer.text.String())
-			if task == core.TaskExplain || job.Answered {
+			if job.Waiting == WaitApproval && task == core.TaskUnderstand {
+				e.saveSpec(job, out)
+			}
+			if changing {
+				e.commit(ctx, projectID, job, message, out)
+			}
+			if job.Next(task) == "" && job.Waiting == WaitNone {
 				return usage, e.remember(ctx, projectID, eventID, job.Request, o, answer.text.String())
 			}
 			return usage, nil
 		}
-		if ctx.Err() != nil || answer.said() {
+		idle := errors.Is(err, errNoChanges) || errors.Is(err, errNoChecks)
+		if ctx.Err() != nil || (answer.said() && !idle) {
 			return usage, err
 		}
 		failed = &o
 	}
+	if tried == 0 && unreadable {
+		return usage, errors.New("none of your AIs can read these files, turn on one that reads images and PDF in config")
+	}
 	if tried == 0 {
 		return usage, core.ErrNoProviderAvailable
 	}
-	return usage, err
+	return usage, fmt.Errorf("%s could not do this step, and there is no other AI to try: %w", failed.Provider.Name(), err)
 }
 
-func (e *Engine) attempt(ctx context.Context, projectID int64, request string, task core.TaskType, prompt string, o router.Option, answer *recorder) (core.Usage, int64, error) {
+func (e *Engine) attempt(ctx context.Context, projectID int64, job *Job, task core.TaskType, prompt string, opts core.RunOptions, o router.Option, answer *recorder) (core.Usage, int64, error) {
 	start := time.Now()
-	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, task == core.TaskTests, answer)
+	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, opts, answer)
 	if runErr == nil && !answer.said() {
 		runErr = errNoAnswer
+	}
+	if runErr == nil {
+		runErr = e.worked(ctx, job, task, answer.text.String())
 	}
 	if errors.Is(runErr, core.ErrLimitReached) {
 		e.limit(ctx, o.Provider.ID(), runErr)
@@ -121,21 +193,36 @@ func (e *Engine) attempt(ctx context.Context, projectID int64, request string, t
 	}
 
 	event := core.Event{
-		ProjectID: projectID,
-		CreatedAt: start,
-		Prompt:    request,
-		TaskType:  string(task),
-		Provider:  o.Provider.ID(),
-		Model:     o.Model.ID,
-		Outcome:   outcomeOf(ctx, runErr),
-		Duration:  time.Since(start),
-		Usage:     usage,
+		ProjectID:   projectID,
+		CreatedAt:   start,
+		Prompt:      job.Request,
+		TaskType:    string(task),
+		Provider:    o.Provider.ID(),
+		Model:       o.Model.ID,
+		Outcome:     outcomeOf(ctx, runErr),
+		Duration:    time.Since(start),
+		Usage:       usage,
+		Attachments: opts.Files,
 	}
 	eventID, err := e.memory.AddEvent(context.WithoutCancel(ctx), event)
 	if err != nil {
 		return usage, 0, errors.Join(runErr, fmt.Errorf("record task: %w", err))
 	}
 	return usage, eventID, runErr
+}
+
+func (e *Engine) worked(ctx context.Context, job *Job, task core.TaskType, answer string) error {
+	switch task {
+	case core.TaskBuild:
+		if e.untouched(ctx, job) {
+			return errNoChanges
+		}
+	case core.TaskVerify:
+		if passed, failed := countChecks(answer); len(job.Checks) > 0 && passed+failed == 0 {
+			return errNoChecks
+		}
+	}
+	return nil
 }
 
 func (e *Engine) remember(ctx context.Context, projectID, eventID int64, request string, o router.Option, answer string) error {

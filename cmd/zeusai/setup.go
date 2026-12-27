@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 
+	"zeusai/internal/adapters/sound"
 	"zeusai/internal/catalog"
 	"zeusai/internal/core"
 	"zeusai/internal/detector"
@@ -11,13 +12,9 @@ import (
 	"zeusai/internal/ui"
 )
 
-func runSetup(ctx context.Context, cfg core.Config, providers []ports.Provider, results []detector.Result,
+func runSetup(ctx context.Context, cfg core.Config, providers []ports.Provider, results []detector.Result, models []catalog.Model,
 	configs ports.ConfigStore, states ports.UsageStore) (core.Config, bool, error) {
-	models, err := allModels(providers, results)
-	if err != nil {
-		return cfg, false, err
-	}
-	res, err := ui.RunSetup(setupRows(cfg, providers, results), taskRows(cfg, providers, results, models))
+	res, err := ui.RunSetup(setupRows(cfg, providers, results), taskRows(cfg, providers, results, models), !cfg.SoundOff, sound.Player{})
 	if err != nil || !res.Saved {
 		return cfg, res.SearchAgain, err
 	}
@@ -34,6 +31,7 @@ func runSetup(ctx context.Context, cfg core.Config, providers []ports.Provider, 
 			return cfg, false, err
 		}
 	}
+	cfg.SoundOff = !res.Sound
 	cfg.Tasks = map[core.TaskType]core.Assignment{}
 	for _, t := range tasks {
 		if t.Current >= 0 {
@@ -51,7 +49,10 @@ func setupRows(cfg core.Config, providers []ports.Provider, results []detector.R
 		row := ui.SetupRow{
 			ID: p.ID(), Name: p.Name(), Website: p.Website(), State: results[i].State,
 			Access:  p.DefaultAccess(),
-			Enabled: ready && p.DefaultAccess() != core.AccessPayPerUse,
+			Enabled: ready,
+		}
+		if n, ok := p.(ports.Noted); ok {
+			row.Note = n.Note()
 		}
 		if pc, known := cfg.Providers[p.ID()]; known {
 			row.Enabled, row.Access = pc.Enabled, pc.Access

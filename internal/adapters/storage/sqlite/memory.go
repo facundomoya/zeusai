@@ -85,6 +85,21 @@ func (s *Store) Memories(ctx context.Context, projectID int64, kind core.MemoryK
 	return readMemories(rows)
 }
 
+func (s *Store) Commits(ctx context.Context, projectID int64) (bool, bool, error) {
+	var commits sql.NullBool
+	if err := s.db.QueryRowContext(ctx, `SELECT commits FROM projects WHERE id = ?`, projectID).Scan(&commits); err != nil {
+		return false, false, fmt.Errorf("read commit choice: %w", err)
+	}
+	return commits.Valid, commits.Bool, nil
+}
+
+func (s *Store) SetCommits(ctx context.Context, projectID int64, on bool) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE projects SET commits = ? WHERE id = ?`, on, projectID); err != nil {
+		return fmt.Errorf("save commit choice: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) Forget(ctx context.Context, projectID int64) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM memories WHERE project_id = ?`, projectID); err != nil {
 		return fmt.Errorf("forget memories: %w", err)
