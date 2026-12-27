@@ -46,10 +46,10 @@ Open a terminal in your project folder and run `zeusai`.
 2. **Short path**: a small, low-risk change goes straight to build, with no spec and no OK.
 3. **Spec**: a big or risky change gets a spec, saved in `.zeus/specs/` in your project, with its tasks and checks. Press Enter to build it, or type what to change in it.
 4. **build**: an AI writes the test first and then the code.
-5. **verify**: another AI proves every check with the project's tests, builds and linters. If a check fails, it goes back to build, up to 2 rounds.
+5. **verify**: another AI, or another model of the same one, proves every check with the project's tests, builds and linters. If a check fails, it goes back to build, up to 2 rounds. If only one model is on, it checks its own work and Zeus says so.
 6. **close**: what was verified, what is pending and the next step. The short path skips it.
 
-In a git repository, Zeus asks once per project whether to commit after each finished task. To change it for one request, say so in the request.
+In a git repository, Zeus asks once per project whether to commit after each finished task. To change it for one request, say so in the request. Zeus commits only the files the AIs changed, and leaves out any file that already had uncommitted changes of yours.
 
 ## Commands
 
@@ -60,6 +60,7 @@ In a git repository, Zeus asks once per project whether to commit after each fin
 | `/remember <note>` | a note every AI gets with its tasks in this project |
 | `/forget` | clears this project's memory |
 | `/move <folder>` | work in another folder |
+| `/undo` | puts back the files the last request changed (needs git) |
 | `/copy` | copies the last answer |
 | `/clear` | cleans the screen |
 | `@file` | attaches a file to the request; the + button picks files too |

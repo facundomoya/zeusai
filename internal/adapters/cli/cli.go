@@ -33,6 +33,22 @@ func Run(ctx context.Context, name string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
+func Output(ctx context.Context, env []string, name string, args ...string) (string, error) {
+	var out, stderr bytes.Buffer
+	cmd := command(ctx, name, args...)
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		if text := strings.TrimSpace(stderr.String() + out.String()); text != "" {
+			return "", errors.New(text)
+		}
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	return out.String(), nil
+}
+
 func JSONLines(ctx context.Context, out io.Writer, input string, env []string, handle func(event []byte), name string, args ...string) error {
 	var stderr bytes.Buffer
 	cmd := command(ctx, name, args...)

@@ -41,6 +41,19 @@ type fakeTasks struct {
 	commits *string
 	asks    bool
 	heard   *[]string
+	undone  *int
+}
+
+func (f fakeTasks) Changes(context.Context) ([]string, error) {
+	if f.undone == nil {
+		return nil, errors.New("there is nothing to undo")
+	}
+	return []string{"index.html", "main.go"}, nil
+}
+
+func (f fakeTasks) Undo(context.Context) error {
+	*f.undone++
+	return nil
 }
 
 func (f fakeTasks) Commits(context.Context) (bool, bool, error) {
@@ -987,5 +1000,39 @@ func TestCommitBoxAnswersWithEnter(t *testing.T) {
 	finish(a)
 	if commits != "no" || len(ran) != 3 {
 		t.Errorf("Down and Enter must answer no and build, commits %q ran %v", commits, ran)
+	}
+}
+
+func TestUndoAsksFirst(t *testing.T) {
+	var ran []core.TaskType
+	undone := 0
+	a := testApp(fakeTasks{ran: &ran, undone: &undone})
+
+	submit(a, "/undo")
+	if view := plain(a.View()); undone != 0 || !strings.Contains(view, "Files that go back: index.html, main.go") || !strings.Contains(view, "> ● Yes, undo it") {
+		t.Fatalf("undone %d, want a box with the files first:\n%s", undone, view)
+	}
+	pressKeys(a, tea.KeyEsc)
+	if undone != 0 || a.undoing != nil || !strings.Contains(plain(a.View()), "Nothing was undone.") {
+		t.Error("Esc must keep the changes")
+	}
+	submit(a, "/undo")
+	pressKeys(a, tea.KeyDown, tea.KeyEnter)
+	if undone != 0 {
+		t.Error("No must keep the changes")
+	}
+	submit(a, "/undo")
+	pressKeys(a, tea.KeyEnter)
+	if undone != 1 || !strings.Contains(plain(a.View()), "Undone. The project is as it was before the last request.") {
+		t.Errorf("undone %d, want 1", undone)
+	}
+}
+
+func TestUndoExplainsWhenItCannot(t *testing.T) {
+	var ran []core.TaskType
+	a := testApp(fakeTasks{ran: &ran})
+	submit(a, "/undo")
+	if a.undoing != nil || !strings.Contains(plain(a.View()), "there is nothing to undo") {
+		t.Errorf("want the reason:\n%s", plain(a.View()))
 	}
 }

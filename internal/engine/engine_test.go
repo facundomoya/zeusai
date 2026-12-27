@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,13 +34,78 @@ func (f *fakeMemory) SetCommits(_ context.Context, _ int64, on bool) error {
 	return nil
 }
 
-type fakeGit struct{ messages *[]string }
+type fakeGit struct {
+	messages  []string
+	committed [][]string
+	files     map[string]string
+	head      map[string]string
+	trees     []map[string]string
+	err       error
+	none      bool
+}
 
-func (f fakeGit) Repo(context.Context, string) bool { return f.messages != nil }
+func (f *fakeGit) write(name, text string) {
+	if f.files == nil {
+		f.files = map[string]string{}
+	}
+	f.files[name] = text
+}
 
-func (f fakeGit) Commit(_ context.Context, _, message string) (bool, error) {
-	*f.messages = append(*f.messages, message)
-	return true, nil
+func (f *fakeGit) Repo(context.Context, string) bool { return !f.none }
+
+func (f *fakeGit) Snapshot(context.Context, string) (string, error) {
+	f.trees = append(f.trees, maps.Clone(f.files))
+	return strconv.Itoa(len(f.trees) - 1), nil
+}
+
+func (f *fakeGit) tree(name string) map[string]string {
+	if name == "" {
+		return f.head
+	}
+	i, _ := strconv.Atoi(name)
+	return f.trees[i]
+}
+
+func (f *fakeGit) Changed(_ context.Context, _, from, to string) ([]string, error) {
+	a, b := f.tree(from), f.tree(to)
+	all := maps.Clone(b)
+	if all == nil {
+		all = map[string]string{}
+	}
+	maps.Copy(all, a)
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(all)), func(name string) bool {
+		x, inA := a[name]
+		y, inB := b[name]
+		return inA == inB && x == y
+	}), nil
+}
+
+func (f *fakeGit) copyFiles(from, to map[string]string, names []string) map[string]string {
+	if to == nil {
+		to = map[string]string{}
+	}
+	for _, name := range names {
+		if text, ok := from[name]; ok {
+			to[name] = text
+		} else {
+			delete(to, name)
+		}
+	}
+	return to
+}
+
+func (f *fakeGit) Commit(_ context.Context, _, message string, files []string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.messages, f.committed = append(f.messages, message), append(f.committed, files)
+	f.head = f.copyFiles(f.files, f.head, files)
+	return nil
+}
+
+func (f *fakeGit) Restore(_ context.Context, _, snapshot string, files []string) error {
+	f.files = f.copyFiles(f.tree(snapshot), f.files, files)
+	return nil
 }
 
 func (f *fakeMemory) ProjectID(_ context.Context, dir string) (int64, error) {
@@ -111,6 +178,7 @@ type fakeAI struct {
 	windows []core.PlanWindow
 	ran     *[]string
 	prompts *[]string
+	edit    func()
 }
 
 func (f fakeAI) ID() string                 { return f.id }
@@ -131,6 +199,9 @@ func (f fakeAI) Run(_ context.Context, prompt, model string, opts core.RunOption
 	if f.prompts != nil {
 		*f.prompts = append(*f.prompts, prompt)
 	}
+	if f.edit != nil {
+		f.edit()
+	}
 	io.WriteString(out, f.answer)
 	return core.Usage{InputTokens: 100, OutputTokens: 20, Windows: f.windows}, f.err
 }
@@ -146,7 +217,7 @@ func candidate(ai fakeAI, model string, quality int) router.Candidate {
 }
 
 func newEngine(memory *fakeMemory, states *fakeStates, candidates ...router.Candidate) *Engine {
-	return New(memory, states, fakeGit{&[]string{}}, "C:/project", candidates, nil)
+	return New(memory, states, &fakeGit{}, "C:/project", candidates, nil)
 }
 
 func run(e *Engine, request string) (string, error) {
@@ -158,7 +229,7 @@ func run(e *Engine, request string) (string, error) {
 func TestChoiceUsesConfigThenRank(t *testing.T) {
 	var ran []string
 	ai := fakeAI{id: "a", ran: &ran}
-	e := New(&fakeMemory{}, &fakeStates{}, fakeGit{&[]string{}}, "C:/project",
+	e := New(&fakeMemory{}, &fakeStates{}, &fakeGit{}, "C:/project",
 		[]router.Candidate{candidate(ai, "weak", 2), candidate(ai, "mid", 3), candidate(ai, "strong", 5)},
 		map[core.TaskType]core.Assignment{core.TaskBuild: {Provider: "a", Model: "weak"}})
 
@@ -383,7 +454,7 @@ func TestJobFindsAttachedFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e := New(&fakeMemory{}, &fakeStates{}, fakeGit{&[]string{}}, dir, nil, nil)
+	e := New(&fakeMemory{}, &fakeStates{}, &fakeGit{}, dir, nil, nil)
 
 	job, err := e.Job(`@design.png build this screen @"my notes.txt"`)
 	if err != nil {
@@ -437,11 +508,14 @@ func TestUnderstandFailsWhenNoAICanReadTheFiles(t *testing.T) {
 	}
 }
 
-func stepEngine(t *testing.T, memory *fakeMemory, git fakeGit, answers map[core.TaskType]string, ran, prompts *[]string) *Engine {
+func stepEngine(t *testing.T, memory *fakeMemory, git *fakeGit, answers map[core.TaskType]string, ran, prompts *[]string) *Engine {
 	var candidates []router.Candidate
 	tasks := map[core.TaskType]core.Assignment{}
 	for task, answer := range answers {
 		ai := fakeAI{id: string(task), answer: answer, ran: ran, prompts: prompts}
+		if task == core.TaskBuild || task == core.TaskVerify {
+			ai.edit = func() { git.write(string(task)+".go", strconv.Itoa(len(*ran))) }
+		}
 		candidates = append(candidates, candidate(ai, "m", 3))
 		tasks[task] = core.Assignment{Provider: ai.id, Model: "m"}
 	}
@@ -459,7 +533,7 @@ func runAll(t *testing.T, e *Engine, job *Job, from core.TaskType) {
 func TestSpecPathWaitsForApprovalThenBuildsVerifiesAndCloses(t *testing.T) {
 	var ran, prompts []string
 	memory := &fakeMemory{}
-	e := stepEngine(t, memory, fakeGit{&[]string{}}, map[core.TaskType]string{
+	e := stepEngine(t, memory, &fakeGit{}, map[core.TaskType]string{
 		core.TaskUnderstand: "1. Add index.html\nTASK: Create the page\nTASK: Add the styles\nCHECK: the page opens\nZEUS SPEC",
 		core.TaskBuild:      "Created index.html",
 		core.TaskVerify:     "PASS: the page opens",
@@ -497,7 +571,7 @@ func TestSpecPathWaitsForApprovalThenBuildsVerifiesAndCloses(t *testing.T) {
 func TestShortPathBuildsInOneCallAndSkipsClose(t *testing.T) {
 	var ran, prompts []string
 	memory := &fakeMemory{}
-	e := stepEngine(t, memory, fakeGit{&[]string{}}, map[core.TaskType]string{
+	e := stepEngine(t, memory, &fakeGit{}, map[core.TaskType]string{
 		core.TaskUnderstand: "TASK: rename it\nTASK: update its test\nCHECK: the button says Send\nZEUS SHORT",
 		core.TaskBuild:      "renamed",
 		core.TaskVerify:     "PASS: the button says Send",
@@ -520,7 +594,7 @@ func TestShortPathBuildsInOneCallAndSkipsClose(t *testing.T) {
 
 func TestQuestionsWaitForTheUsersAnswers(t *testing.T) {
 	var ran, prompts []string
-	e := stepEngine(t, &fakeMemory{}, fakeGit{&[]string{}}, map[core.TaskType]string{core.TaskUnderstand: "Which color?\nZEUS QUESTIONS"}, &ran, &prompts)
+	e := stepEngine(t, &fakeMemory{}, &fakeGit{}, map[core.TaskType]string{core.TaskUnderstand: "Which color?\nZEUS QUESTIONS"}, &ran, &prompts)
 	job := NewJob("make a page")
 	runAll(t, e, job, core.TaskUnderstand)
 	if job.Waiting != WaitAnswers || job.Next(core.TaskUnderstand) != "" {
@@ -577,15 +651,16 @@ func TestCommitsFollowTheProjectChoiceOrTheRequest(t *testing.T) {
 		{"request says yes", &no, "COMMITS: yes", "Create the page, Add the styles|add the tests for the checks"},
 		{"request says no", &yes, "COMMITS: no", ""},
 	} {
-		var ran, prompts, messages []string
-		e := stepEngine(t, &fakeMemory{commits: tt.saved}, fakeGit{&messages}, map[core.TaskType]string{
+		var ran, prompts []string
+		git := &fakeGit{}
+		e := stepEngine(t, &fakeMemory{commits: tt.saved}, git, map[core.TaskType]string{
 			core.TaskUnderstand: "TASK: Create the page\nTASK: Add the styles\n" + tt.request + "\nZEUS SHORT",
 			core.TaskBuild:      "done",
 			core.TaskVerify:     "PASS: ok",
 			core.TaskClose:      "ok",
 		}, &ran, &prompts)
 		runAll(t, e, NewJob("make a page"), core.TaskUnderstand)
-		if got := strings.Join(messages, "|"); got != tt.want {
+		if got := strings.Join(git.messages, "|"); got != tt.want {
 			t.Errorf("%s: committed %q, want %q", tt.name, got, tt.want)
 		}
 	}
@@ -616,28 +691,23 @@ func TestEveryStepAnswersInTheRequestLanguage(t *testing.T) {
 func TestCommitErrorIsOneLine(t *testing.T) {
 	var out strings.Builder
 	e := newEngine(&fakeMemory{commits: new(bool)}, &fakeStates{})
-	e.git = failingGit{}
+	git := &fakeGit{err: errors.New("fatal: not a git repository\n")}
+	e.git = git
 	job := NewJob("x")
 	on := true
 	job.Commits = &on
+	e.track(context.Background(), job, io.Discard)
+	git.write("main.go", "1")
 	e.commit(context.Background(), 7, job, "x", &out)
 	if out.String() != "\n\nZeus could not commit: fatal: not a git repository\n" {
 		t.Errorf("out = %q", out.String())
 	}
 }
 
-type failingGit struct{}
-
-func (failingGit) Repo(context.Context, string) bool { return true }
-
-func (failingGit) Commit(context.Context, string, string) (bool, error) {
-	return false, errors.New("fatal: not a git repository\n")
-}
-
 func TestNoGitMeansNoQuestionAndNoCommits(t *testing.T) {
 	yes := true
 	var ran, prompts []string
-	e := stepEngine(t, &fakeMemory{commits: &yes}, fakeGit{}, map[core.TaskType]string{
+	e := stepEngine(t, &fakeMemory{commits: &yes}, &fakeGit{none: true}, map[core.TaskType]string{
 		core.TaskUnderstand: "TASK: rename it\nCOMMITS: yes\nZEUS SHORT",
 		core.TaskBuild:      "done",
 		core.TaskVerify:     "PASS: ok",
@@ -660,5 +730,97 @@ func TestQuestionsCarryTheirOptions(t *testing.T) {
 	}
 	if !strings.Contains(job.prompt(core.TaskUnderstand), "starting with \"OPTION: \"") {
 		t.Error("the understand prompt must ask for options")
+	}
+}
+
+func undoEngine(t *testing.T, git *fakeGit, commits bool) (*Engine, *strings.Builder) {
+	var ran, prompts []string
+	e := stepEngine(t, &fakeMemory{commits: &commits}, git, map[core.TaskType]string{
+		core.TaskUnderstand: "TASK: rename it\nZEUS SHORT",
+		core.TaskBuild:      "done",
+		core.TaskVerify:     "PASS: ok",
+	}, &ran, &prompts)
+	var out strings.Builder
+	job := NewJob("rename it")
+	for task := core.TaskUnderstand; task != ""; task = job.Next(task) {
+		if _, err := e.Run(context.Background(), job, task, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e, &out
+}
+
+func TestCommitsLeaveTheUsersWorkOut(t *testing.T) {
+	git := &fakeGit{files: map[string]string{"notes.txt": "mine", "build.go": "mine"}}
+	_, out := undoEngine(t, git, true)
+
+	if !reflect.DeepEqual(git.committed, [][]string{{"verify.go"}}) {
+		t.Errorf("committed %v, want only the file that had none of the user's changes", git.committed)
+	}
+	if !strings.Contains(out.String(), "Not committed, because they already had your own changes: build.go") {
+		t.Errorf("out = %q, want the skipped file named", out)
+	}
+}
+
+func TestUndoBringsTheProjectBack(t *testing.T) {
+	for _, commits := range []bool{true, false} {
+		start := map[string]string{"notes.txt": "mine", "build.go": "old"}
+		git := &fakeGit{files: maps.Clone(start), head: map[string]string{"build.go": "old"}}
+		e, _ := undoEngine(t, git, commits)
+
+		files, err := e.Changes(context.Background())
+		if err != nil || !slices.Equal(files, []string{"build.go", "verify.go"}) {
+			t.Fatalf("changes = %v, %v", files, err)
+		}
+		if err := e.Undo(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(git.files, start) || !maps.Equal(git.head, map[string]string{"build.go": "old"}) {
+			t.Errorf("commits %v: files %v, head %v; want them as before the request", commits, git.files, git.head)
+		}
+		if undone := slices.Contains(git.messages, undoMessage); undone != commits {
+			t.Errorf("commits %v: messages %v", commits, git.messages)
+		}
+		if err := e.Undo(context.Background()); err == nil {
+			t.Error("a request can only be undone once")
+		}
+	}
+}
+
+func TestUndoKeepsWhatTheUserChangedLater(t *testing.T) {
+	git := &fakeGit{}
+	e, _ := undoEngine(t, git, false)
+	git.write("build.go", "my fix")
+
+	err := e.Undo(context.Background())
+
+	if err == nil || !strings.Contains(err.Error(), "build.go") || git.files["build.go"] != "my fix" || git.files["verify.go"] == "" {
+		t.Errorf("err = %v, files %v; want nothing undone", err, git.files)
+	}
+}
+
+func TestVerifyIsNotTheAIThatBuilt(t *testing.T) {
+	var ran []string
+	ai := fakeAI{id: "a", answer: "done", ran: &ran}
+	same := core.Assignment{Provider: "a", Model: "best"}
+	tasks := map[core.TaskType]core.Assignment{core.TaskBuild: same, core.TaskVerify: same}
+	for _, tt := range []struct {
+		candidates []router.Candidate
+		want       string
+		warns      bool
+	}{
+		{[]router.Candidate{candidate(ai, "best", 5), candidate(ai, "other", 2)}, "a/best a/other commands", false},
+		{[]router.Candidate{candidate(ai, "best", 5)}, "a/best a/best commands", true},
+	} {
+		ran = nil
+		e := New(&fakeMemory{}, &fakeStates{}, &fakeGit{}, "C:/project", tt.candidates, tasks)
+		job := NewJob("x")
+		job.finish(core.TaskUnderstand, "TASK: x\nZEUS SHORT")
+		var out strings.Builder
+		e.Run(context.Background(), job, core.TaskBuild, &out)
+		e.Run(context.Background(), job, core.TaskVerify, &out)
+		if got := strings.Join(ran, " "); got != tt.want || strings.Contains(out.String(), "also checking it") != tt.warns {
+			t.Errorf("ran %s, want %s; out %q", got, tt.want, out.String())
+		}
 	}
 }

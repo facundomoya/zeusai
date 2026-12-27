@@ -54,6 +54,7 @@ type Job struct {
 	Passed    int
 	Failed    int
 	reports   map[core.TaskType]string
+	changes   *changes
 }
 
 func NewJob(request string) *Job {

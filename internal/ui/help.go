@@ -19,6 +19,7 @@ var helpSections = []struct {
 		{"/remember <note>", "a note every AI gets with its tasks in this project"},
 		{"/forget", "clears this project's memory, type it twice to confirm"},
 		{"/move <folder>", "work in another folder, like /move C:\\projects\\shop"},
+		{"/undo", "puts back the files the last request changed, only in a git repository"},
 		{"/copy", "copies the last answer, ready to paste with Ctrl+V"},
 		{"/clear", "cleans the answers from the screen"},
 		{"@file", "attaches a file, like @C:\\photos\\design.png build this screen"},
@@ -38,7 +39,7 @@ var helpSections = []struct {
 		{"short path", "a small, low risk change goes straight to build in one go, with no spec, no OK and no close"},
 		{"spec", "a big or risky change gets a spec in .zeus/specs: press Enter to build it, or type what to change"},
 		{"build", "an AI writes the test first and then the code, one task at a time"},
-		{"verify", "another AI proves every check; what fails goes back to build, up to 2 rounds"},
+		{"verify", "another AI, or another model of the same one, proves every check; what fails goes back to build, up to 2 rounds"},
 		{"close", "what was verified, what is pending and the next step"},
 	}},
 }

@@ -30,6 +30,8 @@ type Tasks interface {
 	Job(request string) (*engine.Job, error)
 	Commits(ctx context.Context) (known, on bool, err error)
 	SetCommits(ctx context.Context, on bool) error
+	Changes(ctx context.Context) ([]string, error)
+	Undo(ctx context.Context) error
 }
 
 type AppInfo struct {
@@ -86,6 +88,7 @@ type app struct {
 	job           *engine.Job
 	task          core.TaskType
 	askingCommits bool
+	undoing       []string
 	forgetAsked   bool
 	running       bool
 	started       time.Time
@@ -145,10 +148,14 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.layout()
 	case tea.KeyMsg:
 		a.notice = ""
-		if a.askingCommits && msg.Type != tea.KeyEsc && msg.Type != tea.KeyCtrlC && msg.Type != tea.KeyUp && msg.Type != tea.KeyDown {
+		if (a.askingCommits || a.undoing != nil) && msg.Type != tea.KeyEsc && msg.Type != tea.KeyCtrlC && msg.Type != tea.KeyUp && msg.Type != tea.KeyDown {
 			key := strings.ToLower(msg.String())
 			if msg.Type == tea.KeyEnter {
 				key = map[int]string{0: "y", 1: "n"}[a.choice]
+			}
+			if a.undoing != nil {
+				a.answerUndo(key)
+				return a, nil
 			}
 			return a, a.answerCommits(key)
 		}
@@ -163,6 +170,8 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch {
 			case a.running:
 				a.cancel()
+			case a.undoing != nil:
+				a.answerUndo("n")
 			case a.askingCommits || a.waiting() != engine.WaitNone:
 				a.cancelRequest()
 			default:
@@ -367,6 +376,21 @@ func (a *app) answerCommits(key string) tea.Cmd {
 	return a.step(core.TaskBuild)
 }
 
+func (a *app) answerUndo(key string) {
+	if key != "y" && key != "n" {
+		return
+	}
+	a.undoing, a.choice = nil, 0
+	if key == "n" {
+		a.log.note(muted.Render("Nothing was undone."))
+	} else if err := a.info.Tasks.Undo(a.ctx); err != nil {
+		a.log.note(Error(err.Error()))
+	} else {
+		a.log.note(green.Render("Undone. The project is as it was before the last request."))
+	}
+	a.refresh()
+}
+
 func (a *app) cancelRequest() {
 	a.askingCommits, a.job, a.asked, a.choice, a.replies = false, nil, 0, 0, nil
 	a.log.note(muted.Render("Request cancelled."))
@@ -416,6 +440,15 @@ func (a *app) command(prompt string, forgetAsked bool) string {
 	case name == "/clear":
 		a.log, a.askingCommits, a.job, a.asked, a.choice, a.replies = nil, false, nil, 0, 0, nil
 		a.log.note(welcome(a.info.Folder))
+		return ""
+	case name == "/undo" && a.job != nil:
+		return Error("Finish or cancel the request first, then undo.") + "\n"
+	case name == "/undo":
+		files, err := a.info.Tasks.Changes(a.ctx)
+		if err != nil {
+			return Error(err.Error()) + "\n"
+		}
+		a.undoing, a.choice = files, 0
 		return ""
 	case name == "/move" && a.job != nil:
 		return Error("Finish or cancel the request first, then move.") + "\n"

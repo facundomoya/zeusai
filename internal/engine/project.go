@@ -35,29 +35,6 @@ func (e *Engine) SetCommits(ctx context.Context, on bool) error {
 	return e.memory.SetCommits(ctx, projectID, on)
 }
 
-func (e *Engine) commit(ctx context.Context, projectID int64, job *Job, message string, out io.Writer) {
-	on := job.Commits
-	if on == nil {
-		known, saved, err := e.memory.Commits(ctx, projectID)
-		if err != nil || !known {
-			return
-		}
-		on = &saved
-	}
-	if !*on || !e.git.Repo(ctx, e.dir) {
-		return
-	}
-	committed, err := e.git.Commit(ctx, e.dir, message)
-	switch {
-	case err != nil:
-		fmt.Fprintf(out, "\n\n%s commit: %s\n", ErrorPrefix, oneLine(err))
-	case committed:
-		fmt.Fprintf(out, "\n\nCommitted: %s\n", message)
-	default:
-		fmt.Fprint(out, "\n\nNothing new to commit for this task.\n")
-	}
-}
-
 func (e *Engine) saveSpec(job *Job, out io.Writer) {
 	if job.SpecFile == "" {
 		job.SpecFile = filepath.Join(".zeus", "specs", time.Now().Format("2006-01-02")+"-"+slug(job.Request)+".md")
@@ -73,6 +50,8 @@ func (e *Engine) saveSpec(job *Job, out io.Writer) {
 	}
 	fmt.Fprintf(out, "\n\nSaved the spec in %s\n", job.SpecFile)
 }
+
+func (j *Job) specPath() string { return filepath.ToSlash(j.SpecFile) }
 
 func oneLine(err error) string {
 	return strings.Join(strings.Fields(err.Error()), " ")

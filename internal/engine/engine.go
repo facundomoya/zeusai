@@ -36,8 +36,11 @@ type Engine struct {
 	candidates []router.Candidate
 	tasks      map[core.TaskType]core.Assignment
 
+	last *changes
+
 	mu      sync.Mutex
 	limited map[string]time.Time
+	builder core.Assignment
 }
 
 func New(memory ports.MemoryStore, states ports.UsageStore, git ports.VersionControl, dir string, candidates []router.Candidate, tasks map[core.TaskType]core.Assignment) *Engine {
@@ -52,7 +55,7 @@ func (e *Engine) Move(dir string) (string, error) {
 	if err := os.Chdir(dir); err != nil {
 		return "", fmt.Errorf("could not open the folder %s", dir)
 	}
-	e.dir = dir
+	e.dir, e.last = dir, nil
 	return dir, nil
 }
 
@@ -64,7 +67,19 @@ func (e *Engine) options(task core.TaskType) []router.Option {
 		first := options[chosen]
 		options = slices.Insert(slices.Delete(options, chosen, chosen+1), 0, first)
 	}
+	if task == core.TaskVerify {
+		if i := slices.IndexFunc(options, e.built); i >= 0 {
+			builder := options[i]
+			options = append(slices.Delete(options, i, i+1), builder)
+		}
+	}
 	return options
+}
+
+func (e *Engine) built(o router.Option) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return o.Matches(e.builder)
 }
 
 func (e *Engine) Choice(task core.TaskType) (router.Option, bool) {
@@ -91,6 +106,11 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 	if task == core.TaskUnderstand {
 		files = job.Files
 	}
+	changing := task == core.TaskBuild || task == core.TaskVerify
+	if changing {
+		e.track(ctx, job, out)
+		defer e.tracked(ctx, job)
+	}
 	var usage core.Usage
 	var failed *router.Option
 	tried, unreadable := 0, false
@@ -108,20 +128,28 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		if failed != nil {
 			fmt.Fprintf(out, "\n%s could not answer: %v\nTrying %s, model %s.\n\n", failed.Provider.Name(), err, o.Provider.Name(), o.Model.Name)
 		}
+		if task == core.TaskVerify && e.built(o) {
+			fmt.Fprint(out, "The AI that built this is also checking it, because no other one is available. Turn on another AI or model in config for a second opinion.\n\n")
+		}
 		tried++
 		answer := &recorder{w: out}
 		var eventID int64
 		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, core.RunOptions{Commands: task == core.TaskVerify, Files: files}, o, answer)
 		if err == nil {
-			commits, message := task == core.TaskBuild || task == core.TaskVerify, ""
-			if commits {
+			message := ""
+			if changing {
 				message = job.commitMessage(task)
+			}
+			if task == core.TaskBuild {
+				e.mu.Lock()
+				e.builder = core.Assignment{Provider: o.Provider.ID(), Model: o.Model.ID}
+				e.mu.Unlock()
 			}
 			job.finish(task, answer.text.String())
 			if job.Waiting == WaitApproval && task == core.TaskUnderstand {
 				e.saveSpec(job, out)
 			}
-			if commits {
+			if changing {
 				e.commit(ctx, projectID, job, message, out)
 			}
 			if job.Next(task) == "" && job.Waiting == WaitNone {

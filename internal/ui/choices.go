@@ -11,12 +11,16 @@ import (
 	"zeusai/internal/engine"
 )
 
+const maxUndoFiles = 8
+
 func (a *app) answering() bool {
 	return a.waiting() == engine.WaitAnswers && a.asked < len(a.job.Questions)
 }
 
 func (a *app) choices() []string {
 	switch {
+	case a.undoing != nil:
+		return []string{"Yes, undo it", "No, keep the changes"}
 	case a.askingCommits:
 		return []string{"Yes, commit each finished task", "No, leave the changes uncommitted"}
 	case a.answering():
@@ -25,6 +29,13 @@ func (a *app) choices() []string {
 		return []string{"Yes, build it", "No, cancel it"}
 	}
 	return nil
+}
+
+func fileList(files []string) string {
+	if len(files) <= maxUndoFiles {
+		return strings.Join(files, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(files[:maxUndoFiles], ", "), len(files)-maxUndoFiles)
 }
 
 func (a *app) moveChoice(step int) bool {
@@ -66,6 +77,9 @@ func (a *app) answer(typed string) tea.Cmd {
 func (a *app) choiceBox(width int) string {
 	header, text, help := "", "", ""
 	switch {
+	case a.undoing != nil:
+		header, text = "Files that go back: "+fileList(a.undoing), "Undo the last request?"
+		help = "Up/Down to choose, Enter to confirm. Esc keeps the changes."
 	case a.askingCommits:
 		text = "Commit after each finished task in " + filepath.Base(a.info.Folder) + "?"
 		help = "Up/Down to choose, Enter to confirm. Zeus asks once per project; to change it for one request, say so in the request."

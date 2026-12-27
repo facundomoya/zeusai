@@ -35,7 +35,10 @@ type Clipboard interface {
 
 type VersionControl interface {
 	Repo(ctx context.Context, dir string) bool
-	Commit(ctx context.Context, dir, message string) (bool, error)
+	Snapshot(ctx context.Context, dir string) (string, error)
+	Changed(ctx context.Context, dir, from, to string) ([]string, error)
+	Commit(ctx context.Context, dir, message string, files []string) error
+	Restore(ctx context.Context, dir, snapshot string, files []string) error
 }
 
 type FilePicker interface {
