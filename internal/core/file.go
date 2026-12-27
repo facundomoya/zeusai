@@ -24,6 +24,7 @@ func KindOf(path string) FileKind {
 }
 
 type RunOptions struct {
+	Edits    bool
 	Commands bool
 	Files    []string
 }

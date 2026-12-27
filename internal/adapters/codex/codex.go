@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"runtime"
 	"strings"
 
 	"zeusai/internal/adapters/cli"
@@ -15,6 +16,7 @@ var (
 	_ ports.Provider   = Provider{}
 	_ ports.Runner     = Provider{}
 	_ ports.FileReader = Provider{}
+	_ ports.Noted      = Provider{}
 )
 
 type Provider struct{}
@@ -37,8 +39,15 @@ func (Provider) Detect(ctx context.Context) (string, error) {
 
 func (Provider) Reads(kind core.FileKind) bool { return kind != core.FilePDF }
 
+func (Provider) Note() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	return "on Windows it needs an up to date Windows and Codex to read and edit files"
+}
+
 func (Provider) Run(ctx context.Context, prompt, model string, opts core.RunOptions, out io.Writer) (core.Usage, error) {
-	args := []string{"exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", `approval_policy="never"`}
+	args := append([]string{"exec", "--json", "--skip-git-repo-check"}, permissions(opts, runtime.GOOS)...)
 	if model != "" {
 		args = append(args, "-m", model)
 	}
@@ -51,6 +60,18 @@ func (Provider) Run(ctx context.Context, prompt, model string, opts core.RunOpti
 	r := reader{out: out}
 	err := cli.JSONLines(ctx, out, prompt, nil, r.read, "codex", args...)
 	return r.usage, r.Err("codex", err)
+}
+
+func permissions(opts core.RunOptions, system string) []string {
+	sandbox := "read-only"
+	if opts.Edits {
+		sandbox = "workspace-write"
+	}
+	args := []string{"--sandbox", sandbox, "-c", `approval_policy="never"`}
+	if system == "windows" {
+		args = append(args, "-c", `windows.sandbox="mxc"`)
+	}
+	return args
 }
 
 type event struct {

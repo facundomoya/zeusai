@@ -51,6 +51,9 @@ func setupRows(cfg core.Config, providers []ports.Provider, results []detector.R
 			Access:  p.DefaultAccess(),
 			Enabled: ready,
 		}
+		if n, ok := p.(ports.Noted); ok {
+			row.Note = n.Note()
+		}
 		if pc, known := cfg.Providers[p.ID()]; known {
 			row.Enabled, row.Access = pc.Enabled, pc.Access
 		}

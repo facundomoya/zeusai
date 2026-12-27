@@ -12,7 +12,7 @@ At least one of these AI tools installed and signed in. Zeus finds them on its o
 | Copilot CLI | GitHub Copilot plan, such as Student or Pro | docs.github.com/copilot |
 | Antigravity CLI | free with a Google account | antigravity.google |
 | OpenCode | free models, no account needed | opencode.ai |
-| Codex CLI | ChatGPT subscription (not verified yet) | learn.chatgpt.com/docs/codex/cli |
+| Codex CLI | ChatGPT account; on Windows it needs an up to date Windows and Codex to edit files | learn.chatgpt.com/docs/codex/cli |
 
 Zeus never installs these tools, never reads their credentials and never handles payments. Each one runs through its own official command line.
 
@@ -50,6 +50,8 @@ Open a terminal in your project folder and run `zeusai`.
 4. **build**: an AI writes the test first and then the code.
 5. **verify**: another AI, or another model of the same one, proves every check with the project's tests, builds and linters. If a check fails, it goes back to build, up to 2 rounds. If only one model is on, it checks its own work and Zeus says so.
 6. **close**: what was verified, what is pending and the next step. The short path skips it.
+
+If an AI ends build without changing any files, or verify without checking anything, Zeus says so and tries another one. It needs git to notice it in build.
 
 In a git repository, Zeus asks once per project whether to commit after each finished task. To change it for one request, say so in the request. Zeus commits only the files the AIs changed, and leaves out any file that already had uncommitted changes of yours.
 

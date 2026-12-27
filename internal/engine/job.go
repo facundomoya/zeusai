@@ -112,16 +112,7 @@ func (j *Job) finish(task core.TaskType, answer string) {
 		}
 	case core.TaskVerify:
 		j.reports[task] = answer
-		j.Passed, j.Failed = 0, 0
-		for _, line := range strings.Split(answer, "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, PassPrefix) {
-				j.Passed++
-			}
-			if strings.HasPrefix(line, FailPrefix) {
-				j.Failed++
-			}
-		}
+		j.Passed, j.Failed = countChecks(answer)
 		if j.Failed > 0 && j.Round < maxRounds {
 			j.Round++
 			j.Fixing = true
@@ -129,6 +120,19 @@ func (j *Job) finish(task core.TaskType, answer string) {
 	default:
 		j.reports[task] = answer
 	}
+}
+
+func countChecks(answer string) (passed, failed int) {
+	for _, line := range strings.Split(answer, "\n") {
+		line = strings.TrimLeft(line, " \t\r-*`")
+		if strings.HasPrefix(line, PassPrefix) {
+			passed++
+		}
+		if strings.HasPrefix(line, FailPrefix) {
+			failed++
+		}
+	}
+	return passed, failed
 }
 
 func (j *Job) understood(answer string) {
@@ -208,7 +212,8 @@ func (j *Job) prompt(task core.TaskType) string {
 		return p + request + spec
 	case core.TaskVerify:
 		return "You are the verify step of Zeus. Another AI just built the change below. For each check, add a test if one is missing and run it, and run the project's build and linter if it has them. " +
-			"Change only tests, never the code being checked. End your reply with one line per check: \"" + PassPrefix + " <check>\" or \"" + FailPrefix + " <check> - <why>\"." +
+			"Change only tests, never the code being checked. End your reply with one line per check: \"" + PassPrefix + " <check>\" or \"" + FailPrefix + " <check> - <why>\". " +
+			"If something stops you from running commands at all, say so and do not write any of those lines." +
 			request + "\n\nThe checks:\n" + strings.Join(j.Checks, "\n") + j.report(core.TaskBuild, "build")
 	default:
 		return "You are the last step of Zeus. Say briefly what was verified, what is still pending or must be checked by hand, and the next step. Do not change any files." +

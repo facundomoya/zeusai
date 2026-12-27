@@ -25,6 +25,10 @@ type FileReader interface {
 	Reads(kind core.FileKind) bool
 }
 
+type Noted interface {
+	Note() string
+}
+
 type ActivityWriter interface {
 	Activity(text string)
 }

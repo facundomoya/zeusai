@@ -13,6 +13,7 @@ import (
 
 type SetupRow struct {
 	ID, Name, Website string
+	Note              string
 	State             core.ProviderState
 	Enabled           bool
 	Access            core.Access
@@ -279,6 +280,9 @@ func (m setupModel) View() string {
 			state = green.Render("on ")
 		}
 		line(i, fmt.Sprintf("%s  %-16s %s", state, r.Name, accessLabel(r.Access)))
+		if r.Note != "" {
+			b.WriteString("        " + muted.Render(r.Note) + "\n")
+		}
 	}
 
 	if len(m.tasks) > 0 {

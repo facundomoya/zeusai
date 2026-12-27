@@ -56,3 +56,19 @@ func TestReaderFailure(t *testing.T) {
 		t.Errorf("text = %q, err = %v; want the message as the error", out.String(), err)
 	}
 }
+
+func TestPermissions(t *testing.T) {
+	for _, tt := range []struct {
+		opts   core.RunOptions
+		system string
+		want   string
+	}{
+		{core.RunOptions{}, "linux", `--sandbox read-only -c approval_policy="never"`},
+		{core.RunOptions{Edits: true}, "linux", `--sandbox workspace-write -c approval_policy="never"`},
+		{core.RunOptions{Edits: true, Commands: true}, "windows", `--sandbox workspace-write -c approval_policy="never" -c windows.sandbox="mxc"`},
+	} {
+		if got := strings.Join(permissions(tt.opts, tt.system), " "); got != tt.want {
+			t.Errorf("%+v on %s = %s, want %s", tt.opts, tt.system, got, tt.want)
+		}
+	}
+}

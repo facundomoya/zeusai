@@ -26,7 +26,11 @@ const (
 	maxListed        = 20
 )
 
-var errNoAnswer = errors.New("it finished without saying anything")
+var (
+	errNoAnswer  = errors.New("it finished without saying anything")
+	errNoChanges = errors.New("it did not change any files, read its answer above in case the change was already there")
+	errNoChecks  = errors.New("it did not say if the checks pass")
+)
 
 type Engine struct {
 	memory     ports.MemoryStore
@@ -126,7 +130,7 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 			continue
 		}
 		if failed != nil {
-			fmt.Fprintf(out, "\n%s could not answer: %v\nTrying %s, model %s.\n\n", failed.Provider.Name(), err, o.Provider.Name(), o.Model.Name)
+			fmt.Fprintf(out, "\n%s could not do this step: %v\nTrying %s, model %s.\n\n", failed.Provider.Name(), err, o.Provider.Name(), o.Model.Name)
 		}
 		if task == core.TaskVerify && e.built(o) {
 			fmt.Fprint(out, "The AI that built this is also checking it, because no other one is available. Turn on another AI or model in config for a second opinion.\n\n")
@@ -134,7 +138,7 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 		tried++
 		answer := &recorder{w: out}
 		var eventID int64
-		usage, eventID, err = e.attempt(ctx, projectID, job.Request, task, prompt, core.RunOptions{Commands: task == core.TaskVerify, Files: files}, o, answer)
+		usage, eventID, err = e.attempt(ctx, projectID, job, task, prompt, core.RunOptions{Edits: changing, Commands: task == core.TaskVerify, Files: files}, o, answer)
 		if err == nil {
 			message := ""
 			if changing {
@@ -157,7 +161,8 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 			}
 			return usage, nil
 		}
-		if ctx.Err() != nil || answer.said() {
+		idle := errors.Is(err, errNoChanges) || errors.Is(err, errNoChecks)
+		if ctx.Err() != nil || (answer.said() && !idle) {
 			return usage, err
 		}
 		failed = &o
@@ -168,14 +173,17 @@ func (e *Engine) Run(ctx context.Context, job *Job, task core.TaskType, out io.W
 	if tried == 0 {
 		return usage, core.ErrNoProviderAvailable
 	}
-	return usage, err
+	return usage, fmt.Errorf("%s could not do this step, and there is no other AI to try: %w", failed.Provider.Name(), err)
 }
 
-func (e *Engine) attempt(ctx context.Context, projectID int64, request string, task core.TaskType, prompt string, opts core.RunOptions, o router.Option, answer *recorder) (core.Usage, int64, error) {
+func (e *Engine) attempt(ctx context.Context, projectID int64, job *Job, task core.TaskType, prompt string, opts core.RunOptions, o router.Option, answer *recorder) (core.Usage, int64, error) {
 	start := time.Now()
 	usage, runErr := o.Runner.Run(ctx, prompt, o.Model.ID, opts, answer)
 	if runErr == nil && !answer.said() {
 		runErr = errNoAnswer
+	}
+	if runErr == nil {
+		runErr = e.worked(ctx, job, task, answer.text.String())
 	}
 	if errors.Is(runErr, core.ErrLimitReached) {
 		e.limit(ctx, o.Provider.ID(), runErr)
@@ -187,7 +195,7 @@ func (e *Engine) attempt(ctx context.Context, projectID int64, request string, t
 	event := core.Event{
 		ProjectID:   projectID,
 		CreatedAt:   start,
-		Prompt:      request,
+		Prompt:      job.Request,
 		TaskType:    string(task),
 		Provider:    o.Provider.ID(),
 		Model:       o.Model.ID,
@@ -201,6 +209,20 @@ func (e *Engine) attempt(ctx context.Context, projectID int64, request string, t
 		return usage, 0, errors.Join(runErr, fmt.Errorf("record task: %w", err))
 	}
 	return usage, eventID, runErr
+}
+
+func (e *Engine) worked(ctx context.Context, job *Job, task core.TaskType, answer string) error {
+	switch task {
+	case core.TaskBuild:
+		if e.untouched(ctx, job) {
+			return errNoChanges
+		}
+	case core.TaskVerify:
+		if passed, failed := countChecks(answer); len(job.Checks) > 0 && passed+failed == 0 {
+			return errNoChecks
+		}
+	}
+	return nil
 }
 
 func (e *Engine) remember(ctx context.Context, projectID, eventID int64, request string, o router.Option, answer string) error {

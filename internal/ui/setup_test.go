@@ -207,3 +207,10 @@ func TestSetupFitsASmallTerminalAndFollowsTheCursor(t *testing.T) {
 		m = press(m, tea.KeyMsg{Type: tea.KeyDown})
 	}
 }
+
+func TestSetupShowsTheNoteOfAnAI(t *testing.T) {
+	m := newSetup([]SetupRow{{ID: "codex", Name: "Codex CLI", Note: "needs an up to date Windows", State: core.ProviderState{Status: core.StatusReady}}}, nil)
+	if view := plain(m.View()); !strings.Contains(view, "needs an up to date Windows") {
+		t.Errorf("the note is missing:\n%s", view)
+	}
+}

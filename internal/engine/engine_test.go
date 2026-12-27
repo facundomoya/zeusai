@@ -289,7 +289,7 @@ func TestRunFallsBackWhenTheAIFailsBeforeAnswering(t *testing.T) {
 	if err != nil || strings.Join(ran, " ") != "a/best b/next" {
 		t.Fatalf("ran %v, err %v; want the next AI to answer", ran, err)
 	}
-	if !strings.Contains(out, "AI a could not answer: model not available") || !strings.Contains(out, "Trying AI b, model next.") || !strings.HasSuffix(out, "fixed") {
+	if !strings.Contains(out, "AI a could not do this step: model not available") || !strings.Contains(out, "Trying AI b, model next.") || !strings.HasSuffix(out, "fixed") {
 		t.Errorf("out = %q, want the switch explained before the answer", out)
 	}
 	if len(memory.events) != 2 || memory.events[0].Outcome != core.OutcomeFailed || memory.events[1].Outcome != core.OutcomeOK {
@@ -419,7 +419,7 @@ func TestSilentAIIsFollowedByTheNext(t *testing.T) {
 
 	out, err := run(e, "make a page")
 
-	if err != nil || len(ran) != 2 || !strings.Contains(out, "AI a could not answer: it finished without saying anything") {
+	if err != nil || len(ran) != 2 || !strings.Contains(out, "AI a could not do this step: it finished without saying anything") {
 		t.Errorf("ran %v, out %q, err %v; want the next AI to take over", ran, out, err)
 	}
 }
@@ -480,6 +480,7 @@ func TestOnlyUnderstandReadsFilesWithAnAIThatCanReadThem(t *testing.T) {
 	blind := fakeAI{id: "blind", answer: "SPEC " + SpecMarker, ran: &ran, prompts: &prompts}
 	seeing := seeingAI{fakeAI{id: "seeing", answer: "SPEC " + SpecMarker, ran: &ran, prompts: &prompts}}
 	e := newEngine(&fakeMemory{}, &fakeStates{}, candidate(blind, "m", 5), router.Candidate{Provider: seeing, Runner: seeing, Model: catalog.Model{ID: "m", Name: "m", Speed: 3, Cost: 3, Quality: map[core.TaskType]int{"default": 1}}})
+	e.git = &fakeGit{none: true}
 	job := NewJob("build this screen")
 	job.Files = []string{`C:\pics\design.png`, `C:\pics\notes.txt`}
 
@@ -813,7 +814,7 @@ func TestVerifyIsNotTheAIThatBuilt(t *testing.T) {
 		{[]router.Candidate{candidate(ai, "best", 5)}, "a/best a/best commands", true},
 	} {
 		ran = nil
-		e := New(&fakeMemory{}, &fakeStates{}, &fakeGit{}, "C:/project", tt.candidates, tasks)
+		e := New(&fakeMemory{}, &fakeStates{}, &fakeGit{none: true}, "C:/project", tt.candidates, tasks)
 		job := NewJob("x")
 		job.finish(core.TaskUnderstand, "TASK: x\nZEUS SHORT")
 		var out strings.Builder
@@ -821,6 +822,48 @@ func TestVerifyIsNotTheAIThatBuilt(t *testing.T) {
 		e.Run(context.Background(), job, core.TaskVerify, &out)
 		if got := strings.Join(ran, " "); got != tt.want || strings.Contains(out.String(), "also checking it") != tt.warns {
 			t.Errorf("ran %s, want %s; out %q", got, tt.want, out.String())
+		}
+	}
+}
+
+func TestAnIdleAIIsFollowedByTheNext(t *testing.T) {
+	var ran []string
+	git := &fakeGit{}
+	lazy := fakeAI{id: "lazy", answer: "I could not run anything", ran: &ran}
+	worker := fakeAI{id: "worker", answer: "- **PASS:** it works", ran: &ran, edit: func() { git.write("main.go", "1") }}
+	job := NewJob("x")
+	job.finish(core.TaskUnderstand, "TASK: x\nCHECK: it works\nZEUS SHORT")
+
+	for _, task := range []core.TaskType{core.TaskBuild, core.TaskVerify} {
+		ran = nil
+		var out strings.Builder
+		e := New(&fakeMemory{}, &fakeStates{}, git, "C:/project", []router.Candidate{candidate(lazy, "m", 5), candidate(worker, "m", 2)}, nil)
+		if _, err := e.Run(context.Background(), job, task, &out); err != nil {
+			t.Fatal(err)
+		}
+		if ran[0] != "lazy/m" || !slices.Contains(ran, "worker/m") || !strings.Contains(out.String(), "AI lazy could not do this step: it did not") {
+			t.Errorf("%s ran %v, out %q; want the idle AI replaced", task, ran, out.String())
+		}
+	}
+	if job.Done != 1 || job.Passed != 1 {
+		t.Errorf("job = %+v, want it built and verified", job)
+	}
+}
+
+func TestOnlyIdleAIsStopTheRequest(t *testing.T) {
+	var ran []string
+	lazy := fakeAI{id: "lazy", answer: "I could not run anything", ran: &ran}
+	for _, git := range []*fakeGit{{}, {none: true}} {
+		job := NewJob("x")
+		job.finish(core.TaskUnderstand, "TASK: x\nCHECK: it works\nZEUS SHORT")
+		e := New(&fakeMemory{}, &fakeStates{}, git, "C:/project", []router.Candidate{candidate(lazy, "m", 5)}, nil)
+
+		_, err := e.Run(context.Background(), job, core.TaskBuild, io.Discard)
+		if errors.Is(err, errNoChanges) == git.none {
+			t.Errorf("without git %v: build err = %v; only git can tell that nothing changed", git.none, err)
+		}
+		if _, err = e.Run(context.Background(), job, core.TaskVerify, io.Discard); !errors.Is(err, errNoChecks) || !strings.Contains(err.Error(), "AI lazy") {
+			t.Errorf("verify err = %v, want it to name the AI that checked nothing", err)
 		}
 	}
 }

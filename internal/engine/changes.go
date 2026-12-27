@@ -46,6 +46,19 @@ func (e *Engine) tracked(ctx context.Context, job *Job) {
 	}
 }
 
+func (e *Engine) untouched(ctx context.Context, job *Job) bool {
+	c := job.changes
+	if c == nil || c.before == "" {
+		return false
+	}
+	now, err := e.git.Snapshot(ctx, e.dir)
+	if err != nil {
+		return false
+	}
+	files, err := e.git.Changed(ctx, e.dir, c.before, now)
+	return err == nil && len(files) == 0
+}
+
 func (e *Engine) commit(ctx context.Context, projectID int64, job *Job, message string, out io.Writer) {
 	c := job.changes
 	if c == nil || c.before == "" || !e.commits(ctx, projectID, job) {
